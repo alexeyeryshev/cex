@@ -1,0 +1,70 @@
+{
+ "rust": {
+  "runs": [
+   {
+    "footprint_mb": 35.390448,
+    "peak_mb": 128.271344,
+    "threads": 29,
+    "start_cpu_ms": 167.98225,
+    "cpu_ms_per_s": 4.404083333333335,
+    "wakeups_per_s": 18.8
+   },
+   {
+    "footprint_mb": 35.374088,
+    "peak_mb": 128.386056,
+    "threads": 28,
+    "start_cpu_ms": 195.64104166666667,
+    "cpu_ms_per_s": 4.379616666666669,
+    "wakeups_per_s": 18.4
+   },
+   {
+    "footprint_mb": 35.17748,
+    "peak_mb": 128.009224,
+    "threads": 28,
+    "start_cpu_ms": 183.73754166666666,
+    "cpu_ms_per_s": 4.506450000000001,
+    "wakeups_per_s": 18.8
+   }
+  ],
+  "footprint_mb": 35.374088,
+  "peak_mb": 128.271344,
+  "threads": 28,
+  "start_cpu_ms": 183.73754166666666,
+  "cpu_ms_per_s": 4.404083333333335,
+  "wakeups_per_s": 18.8
+ },
+ "cex": {
+  "runs": [
+   {
+    "footprint_mb": 14.123704,
+    "peak_mb": 14.320312,
+    "threads": 6,
+    "start_cpu_ms": 110.02941666666668,
+    "cpu_ms_per_s": 0.06971666666666465,
+    "wakeups_per_s": 0.2
+   },
+   {
+    "footprint_mb": 13.87792,
+    "peak_mb": 14.074528,
+    "threads": 6,
+    "start_cpu_ms": 101.08675,
+    "cpu_ms_per_s": 0.05326666666666711,
+    "wakeups_per_s": 0.2
+   },
+   {
+    "footprint_mb": 14.172856,
+    "peak_mb": 14.385848,
+    "threads": 6,
+    "start_cpu_ms": 97.50879166666667,
+    "cpu_ms_per_s": 0.043425000000002004,
+    "wakeups_per_s": 0.2
+   }
+  ],
+  "footprint_mb": 14.123704,
+  "peak_mb": 14.320312,
+  "threads": 6,
+  "start_cpu_ms": 101.08675,
+  "cpu_ms_per_s": 0.05326666666666711,
+  "wakeups_per_s": 0.2
+ }
+}

@@ -2,13 +2,24 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleExecutable</key><string>cex-app</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIdentifier</key><string>local.cex</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Cex</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Cex records your voice while you hold the shortcut, and transcribes it on this Mac.</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Cex pauses and resumes media players while you dictate, and checks browser call tabs if you allow it.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>Cex records the other side of meetings and can filter system sound while you dictate. Audio stays on this Mac.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Cex optionally reads upcoming calendar events to name recorded meetings and show reminders.</string>
+  <key>NSCalendarsUsageDescription</key><string>Cex optionally reads upcoming calendar events to name recorded meetings and show reminders.</string>
+  <key>NSCameraUsageDescription</key><string>Cex optionally displays your camera overlay while recording your screen.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Cex uses your microphone to dictate text and to record your side of meetings. Audio stays on this Mac.</string>
+  <key>NSScreenCaptureUsageDescription</key><string>Cex captures screenshots, screen text, and screen recordings when you trigger capture.</string>
 </dict>
 </plist>

@@ -46,7 +46,10 @@ struct Q8Matrix {
         }
     }
 
-    explicit operator bool() const { return weights != nullptr; }
+    [[nodiscard]] float at(int row, int col) const {
+        const size_t block = static_cast<size_t>(row / kRows) * blocks + col / kBlock;
+        return scales[block * kRows + row % kRows] * weights[(block * kRows + row % kRows) * kBlock + col % kBlock];
+    }
 };
 
 // Symmetric int8 quantization of `n` floats (a multiple of 16). Returns the scale.

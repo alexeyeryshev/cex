@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compares `hex history --search` with Blood Hex on the same 10,000 dictations.
+"""Compares `cex history --search` with Blood Hex on the same 10,000 dictations.
 
 Both must return the same dictations in the same order. Usage: compare_history.py [QUERIES]
 Environment: HEX_BENCH_ROOT (default /tmp/hexbench).
@@ -7,7 +7,7 @@ Environment: HEX_BENCH_ROOT (default /tmp/hexbench).
 import json, os, random, re, subprocess, sys
 
 ROOT = os.environ.get("HEX_BENCH_ROOT", "/tmp/hexbench")
-CEX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build/Cex.app/Contents/MacOS/cex")
+CEX = os.environ.get("CEX_BIN", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build/Cex.app/Contents/MacOS/cex"))
 BLOOD = f"{ROOT}/blood/x/Hex.app/Contents/MacOS/blood-hex"
 ENV = dict(os.environ, BLOOD_HEX_HOME=f"{ROOT}/home/blood", CEX_HOME=f"{ROOT}/home/cex")
 

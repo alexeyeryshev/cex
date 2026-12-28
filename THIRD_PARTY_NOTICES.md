@@ -1,14 +1,40 @@
 # Third-party notices
 
 The build links transcribe.cpp and ggml. The decoder, the spectrogram, and the search rules of Cex follow the
-behavior of transcribe.cpp and Hex. The repository does not contain their files; `scripts/fetch-engine.sh` downloads
-the engine.
+behavior of transcribe.cpp and Hex. The repository does not contain their source files; `scripts/fetch-engine.sh`
+downloads the engine.
+
+These files in `resources` come from Hex:
+
+- the sounds in `sounds`; the three files in the `classic` folder have another format than the original files: 48 kHz and one channel
+- the pictures of the app icon in `icons`, and the picture of a person in the first-run guide, `icons/onboarding/jay.png`
+
+The shaders in `resources/hud.metal` follow the shaders of the HUD of Hex. The test data in `tests/data/release` comes from
+the update protocol of Hex.
+
+`resources/Inter.ttf` is a part of the font Inter, with the letters that the first-run guide needs and another name. Its
+license is in `resources/Inter-LICENSE.txt`.
 
 | Project | Copyright | License |
 |---|---|---|
 | [Hex](https://github.com/anomalyco/hex) | 2026 Christopher Langton | MIT |
 | [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp) | 2026 The transcribe.cpp authors | MIT |
-| [ggml](https://github.com/ggml-org/ggml) | 2023-2026 The ggml authors | MIT |
+| [ggml](https://github.com/ggml-org/ggml), in transcribe.cpp | 2023-2026 The ggml authors | MIT |
+| [miniz](https://github.com/richgel999/miniz), in transcribe.cpp | 2013-2014 RAD Game Tools and Valve Software, 2010-2014 Rich Geldreich and Tenacious Software LLC | MIT |
+| [Silero VAD](https://github.com/snakers4/silero-vad), in transcribe.cpp | 2020-present Silero Team | MIT |
+| [Inter](https://github.com/rsms/inter) | 2016 The Inter Project Authors | SIL Open Font License 1.1 |
+
+## Models
+
+The app contains no model. It downloads a model from Hugging Face after the user selects it, and the clean-up model from the
+releases of Hex. `src/models/catalog.cpp` has the address of each file. Each model has its own license:
+
+| Model | License |
+|---|---|
+| Parakeet Unified English 0.6B, by NVIDIA | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) |
+| Cohere Transcribe 2.0, by Cohere | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| Cleanup Tagger, by Hex, from ModernBERT by Answer.AI | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| All other models | Read the page of the model on Hugging Face. |
 
 ## MIT License
 

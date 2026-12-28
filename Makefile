@@ -1,70 +1,121 @@
-# Builds build/Cex.app. Run `make -j`. Requires only the Xcode command line tools.
-CXX      := xcrun clang++
-ENGINE   := third_party/transcribe
-APP      := build/Cex.app/Contents
-CXXFLAGS := -std=c++26 -O3 -flto -mcpu=apple-m1 -mmacosx-version-min=15.0 -fvisibility=hidden -Wall -Wextra -Wshadow -Werror -MMD -MP
-LDFLAGS  := -flto -O3 -mcpu=apple-m1 -mmacosx-version-min=15.0 -Wl,-dead_strip -Wl,-dead_strip_dylibs -Wl,-x
-# The command line needs CoreFoundation only for text that is not ASCII, so it loads on first use.
-CLI_LIBS := -Wl,-delay_framework,CoreFoundation
-# The app finds the AppKit classes by name, so the linker must keep a framework that looks unused.
-APP_LIBS := -Wl,-needed_framework,AppKit -framework ApplicationServices -framework AudioToolbox -framework CoreFoundation
-ENG_LIBS := -L$(ENGINE)/lib -ltranscribe -lggml -lggml-cpu -lggml-metal -lggml-base \
-            -framework Metal -framework Foundation -framework CoreFoundation -framework Accelerate -framework AudioToolbox
+# Builds build/Cex.app. Requires only the Xcode command line tools.
+#
+#   make -j              The app, optimized for release.
+#   make -j DEV=1        The app without link-time optimization, in build/dev. Fast to build again.
+#   make -j test         All unit tests, with the address and undefined-behavior sanitizers.
+#   make test-text       The tests of one module: tests/unit/text.cpp. ONLY="part of a name" runs some of them.
+#   make test-app        The tests of the complete app: tests/app.py.
+#   make check-text      Compiles one module and the modules that it uses.
+#   V=1 prints the commands.
+CXX     := xcrun clang++
+ENGINE  := third_party/transcribe
+OUT     ?= build$(if $(DEV),/dev)
+APP     := $(OUT)/Cex.app/Contents
+comma   := ,
+Q       := $(if $(V),,@)
+# The signature. macOS asks for the permissions again after each build with the ad-hoc signature "-".
+SIGN    ?= -
 
-SHARED_OBJ := build/obj/history.o build/obj/paths.o
-CLI_OBJ    := build/obj/main.o $(SHARED_OBJ)
-APP_OBJ    := build/obj/app.o $(SHARED_OBJ)
-ENG_OBJ    := $(patsubst src/%.cpp,build/obj/%.o,$(wildcard src/engine/*.cpp))
+TARGET   := -mcpu=apple-m1 -mmacosx-version-min=15.0
+COMMON   := -std=c++26 $(TARGET) -Wall -Wextra -Wshadow -Werror -MMD -MP -I src -isystem $(ENGINE)/include
+CXXFLAGS := $(COMMON) $(if $(DEV),-O1 -g,-O3 -flto) -fvisibility=hidden -fvisibility-inlines-hidden
+LDFLAGS  := $(TARGET) -Wl,-dead_strip -Wl,-dead_strip_dylibs $(if $(DEV),,-flto -O3 -Wl,-x)
+
+# Each module is a static library, so a program contains only the parts that it uses.
+include src/modules.mk
+MODULES := $(patsubst src/%/,%,$(wildcard src/*/))
+all_deps = $(sort $1 $(foreach d,$(DEPS_$1),$(call all_deps,$d)))
+sources  = $(wildcard src/$1/*.cpp src/$1/*.mm)
+objects  = $(patsubst src/%,$2/%.o,$(call sources,$1))
+archives = $(foreach m,$(call all_deps,$1),$(if $(call sources,$m),$2/lib$m.a))
+libs     = $(sort $(filter-out -framework,$(filter -l% -L%,$(foreach m,$(call all_deps,$1),$(LIBS_$m))))) \
+           $(addprefix -framework ,$(sort $(filter-out -%,$(foreach m,$(call all_deps,$1),$(LIBS_$m)))))
+# Links the objects of module $1 and the needed parts of the modules that it uses.
+link     = $(LDFLAGS) -Wl,-force_load,$2/lib$1.a $(filter-out $2/lib$1.a,$(call archives,$1,$2)) $(call libs,$1)
 
 app: $(APP)/_CodeSignature/CodeResources
 
 $(ENGINE)/.sha256:
 	./scripts/fetch-engine.sh
 
-build/obj/%.o: src/%.cpp | $(ENGINE)/.sha256
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -isystem $(ENGINE)/include -c $< -o $@
+# $1: module, $2: folder of the objects, $3: flags.
+define module_rules
+$2/lib$1.a: $(call objects,$1,$2)
+	@rm -f $$@
+	@xcrun libtool -static -no_warning_for_no_symbols -o $$@ $$^
+$2/$1/%.cpp.o: src/$1/%.cpp Makefile src/modules.mk | $(ENGINE)/.sha256
+	@mkdir -p $$(@D)
+	$(if $(V),,@echo "  $$<")
+	$(Q)$(CXX) $3 -c $$< -o $$@
+$2/$1/%.mm.o: src/$1/%.mm Makefile src/modules.mk | $(ENGINE)/.sha256
+	@mkdir -p $$(@D)
+	$(if $(V),,@echo "  $$<")
+	$(Q)$(CXX) $3 -fobjc-arc -c $$< -o $$@
+endef
+OBJ := $(OUT)/obj
+$(foreach m,$(MODULES),$(eval $(call module_rules,$m,$(OBJ),$(CXXFLAGS))))
+check-%: ; @$(MAKE) --no-print-directory $(call archives,$*,$(OBJ))
 
-$(APP)/MacOS/cex: $(CLI_OBJ)
+# `cex` starts in 2 ms, so it has few libraries. `cex-tools` has the commands that need more. The libraries of macOS that are
+# in the list start on first use.
+delayed = $(addprefix -Wl$(comma)-delay_framework$(comma),$1)
+$(APP)/MacOS/cex: $(call archives,cli,$(OBJ))
 	@mkdir -p $(@D)
-	$(CXX) $(LDFLAGS) $^ $(CLI_LIBS) -o $@
-
-$(APP)/MacOS/cex-app: $(APP_OBJ)
+	$(Q)$(CXX) $(call link,cli,$(OBJ)) $(call delayed,CoreFoundation) -o $@
+$(APP)/MacOS/cex-tools: $(call archives,tools,$(OBJ))
 	@mkdir -p $(@D)
-	$(CXX) $(LDFLAGS) $^ $(APP_LIBS) -o $@
-
-$(APP)/Frameworks/libcexengine.dylib: $(ENG_OBJ)
+	$(Q)$(CXX) $(call link,tools,$(OBJ)) $(call delayed,Accelerate AudioToolbox CoreFoundation CoreServices Foundation JavaScriptCore) -Wl,-delay-lsqlite3 -o $@
+$(APP)/MacOS/cex-app: $(call archives,app,$(OBJ))
 	@mkdir -p $(@D)
-	$(CXX) $(LDFLAGS) -dynamiclib -install_name @rpath/libcexengine.dylib -Wl,-exported_symbol,'_cex_engine_*' $^ $(ENG_LIBS) -o $@
+	$(Q)$(CXX) $(call link,app,$(OBJ)) -fobjc-arc -o $@
+$(APP)/Frameworks/libcexengine.dylib: $(call archives,engine,$(OBJ))
+	@mkdir -p $(@D)
+	$(Q)$(CXX) $(call link,engine,$(OBJ)) -dynamiclib -install_name @rpath/libcexengine.dylib -Wl,-exported_symbol,_cex_engine_library -o $@
 
-$(APP)/_CodeSignature/CodeResources: $(APP)/MacOS/cex $(APP)/MacOS/cex-app $(APP)/Frameworks/libcexengine.dylib resources/Info.plist THIRD_PARTY_NOTICES.md
+RESOURCES := $(shell find resources -type f -not -name Info.plist -not -name '.*' 2>/dev/null)
+$(APP)/_CodeSignature/CodeResources: $(APP)/MacOS/cex $(APP)/MacOS/cex-tools $(APP)/MacOS/cex-app $(APP)/Frameworks/libcexengine.dylib resources/Info.plist $(RESOURCES) THIRD_PARTY_NOTICES.md
 	@mkdir -p $(APP)/Resources
-	cp resources/Info.plist $(APP)/Info.plist
-	cp $(ENGINE)/metallib/*.metallib THIRD_PARTY_NOTICES.md $(APP)/Resources/
-	codesign --force --sign - $(APP)/Frameworks/libcexengine.dylib $(APP)/MacOS/cex
-	codesign --force --sign - build/Cex.app
+	@cp resources/Info.plist $(APP)/Info.plist
+	@rsync -a --delete --exclude Info.plist --exclude '.*' resources/ $(APP)/Resources/
+	@cp $(ENGINE)/metallib/*.metallib THIRD_PARTY_NOTICES.md $(APP)/Resources/
+	@codesign --force --sign "$(SIGN)" $(APP)/Frameworks/libcexengine.dylib $(APP)/MacOS/cex $(APP)/MacOS/cex-tools 2>&1 | grep -v "replacing existing" || true
+	@codesign --force --sign "$(SIGN)" $(OUT)/Cex.app 2>&1 | grep -v "replacing existing" || true
+	@echo "$(OUT)/Cex.app"
 
-# `make test` runs the unit tests with the address, undefined-behavior, and thread sanitizers.
-TEST_SRC   := tests/unit.cpp src/history.cpp src/engine/mel.cpp src/engine/audio_file.cpp
-TEST_FLAGS := -std=c++26 -O1 -g -mcpu=apple-m1 -mmacosx-version-min=15.0 -Wall -Wextra -Wshadow -Werror \
-              -framework Accelerate -framework AudioToolbox -framework CoreFoundation
-build/test/unit-asan: SAN := address,undefined -fno-sanitize-recover=all
-build/test/unit-tsan: SAN := thread
-build/test/unit-%: $(TEST_SRC) $(wildcard src/*.hpp src/engine/*.hpp) Makefile
-	@mkdir -p $(@D)
-	$(CXX) $(TEST_FLAGS) -fsanitize=$(SAN) $(TEST_SRC) -o $@
-run-asan run-tsan: run-%: build/test/unit-%
-	$<
-test: run-asan run-tsan
+# Unit tests. `tests/unit/NAME.cpp` or `NAME.mm` tests the module NAME. SAN=thread selects another sanitizer.
+SAN       ?= address,undefined
+TEST      := $(OUT)/test-$(subst $(comma),-,$(SAN))
+TESTFLAGS := $(COMMON) -O1 -g -I tests -fsanitize=$(SAN) -fno-sanitize-recover=all
+TESTS     := $(basename $(notdir $(wildcard tests/unit/*.cpp tests/unit/*.mm)))
+$(foreach m,$(MODULES),$(eval $(call module_rules,$m,$(TEST),$(TESTFLAGS))))
+define test_rules
+$(TEST)/unit/$1: $(wildcard tests/unit/$1.cpp tests/unit/$1.mm) tests/check.hpp $(call archives,$1,$(TEST))
+	@mkdir -p $$(@D)
+	$(Q)$(CXX) $(TESTFLAGS) $(if $(wildcard tests/unit/$1.mm),-fobjc-arc) $$< $(call archives,$1,$(TEST)) $(call libs,$1) -o $$@
+test-$1: $(TEST)/unit/$1
+	@CEX_RESOURCES=$(CURDIR)/resources $$< $(ONLY)
+endef
+$(foreach t,$(TESTS),$(eval $(call test_rules,$t)))
+test: $(addprefix test-,$(TESTS))
+# The complete app from the outside, without a window.
+test-app: app
+	@python3 -I tests/app.py $(APP)/MacOS/cex-app
 
-# A tool for `tests/accuracy.py`. It needs the metallib files next to it.
-build/test/batch: tests/batch.cpp src/json.hpp $(ENG_OBJ)
+# Programs that use a real speech model: `speech` tests the engine, `batch` is a tool for tests/accuracy.py, and `latency`
+# measures a dictation. They need the metallib files next to them.
+$(OUT)/test/batch $(OUT)/test/speech: $(OUT)/test/%: tests/%.cpp $(call archives,engine,$(OBJ))
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(ENG_OBJ) $(ENG_LIBS) -o $@
-	cp $(ENGINE)/metallib/*.metallib $(@D)
+	$(Q)$(CXX) $(CXXFLAGS) -I tests $< $(call link,engine,$(OBJ)) -o $@
+	@cp $(ENGINE)/metallib/*.metallib $(@D)
+DEPS_latency := dictation engine
+$(OUT)/test/latency: bench/latency.mm tests/paste_fakes.h $(call archives,latency,$(OBJ))
+	@mkdir -p $(@D)
+	$(Q)$(CXX) $(CXXFLAGS) -I tests -fobjc-arc $< $(LDFLAGS) $(call archives,latency,$(OBJ)) $(call libs,latency) -o $@
+	@cp $(ENGINE)/metallib/*.metallib $(@D)
 
 clean:
 	rm -rf build
 
-.PHONY: app clean test run-asan run-tsan
--include $(wildcard build/obj/*.d build/obj/engine/*.d)
+.PHONY: app clean test test-app $(addprefix test-,$(TESTS))
+.SECONDARY:
+-include $(shell find $(OBJ) $(TEST) -name '*.d' 2>/dev/null)

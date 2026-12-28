@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Interleaved cold-process benchmark for Hex implementations.
 
-Each sample is a new process. Each round runs every implementation once, in random order,
+Each sample is a new process. Each round measures every implementation once, in random order,
 so a change in system load affects all of them equally. The time is from posix_spawn to exit.
+
+Each sample has the same state before it: a run of the same program that does not count, and then 10 ms. Without the
+run, the program after Rust Hex needs 10 to 30 ms more, because the GPU sleeps some milliseconds after its last work.
+Without the 10 ms, the kernel still releases the GPU memory of the last process, and some samples need 35 ms more.
+With `--rest`, there is only a pause before each sample, as for a user who types one command.
+
 Peak memory is from separate runs: the `peak memory footprint` of `/usr/bin/time -l`, plus the peak of each
 child process, because `hex transcribe` of Rust Hex does its work in a second process.
 
-Usage: bench.py --out results.json [--rounds N] [--impl rust,blood,cex] [--case NAME,...]
+Usage: bench.py --out results.json [--rounds N] [--rest SECONDS] [--impl rust,blood,cex] [--case NAME,...]
 Environment: HEX_BENCH_ROOT (default /tmp/hexbench).
 """
 import argparse, ctypes, json, os, platform, random, re, statistics, struct, subprocess, time
@@ -73,12 +79,13 @@ def summary(xs):
 ap = argparse.ArgumentParser()
 ap.add_argument("--out", required=True)
 ap.add_argument("--rounds", type=int, default=30)
+ap.add_argument("--rest", type=float, default=0)
 ap.add_argument("--impl", default="rust,blood")
 ap.add_argument("--case", default=",".join(CASES))
 a = ap.parse_args()
 impls, random_ = a.impl.split(","), random.Random(1)
 out = dict(host=platform.platform(), cpu=subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip(),
-           started=time.strftime("%Y-%m-%dT%H:%M:%S%z"), load=os.getloadavg(), rounds=a.rounds, cases={})
+           started=time.strftime("%Y-%m-%dT%H:%M:%S%z"), load=os.getloadavg(), rounds=a.rounds, rest_s=a.rest, cases={})
 for case in a.case.split(","):
     argvs = {i: CASES[case][i] for i in impls}
     for argv in argvs.values():  # Warm the page cache and the OS caches; not recorded.
@@ -86,11 +93,13 @@ for case in a.case.split(","):
     wall, cpu = {i: [] for i in impls}, {i: [] for i in impls}
     for _ in range(a.rounds):
         for i in random_.sample(impls, len(impls)):
+            if not a.rest: run_once(argvs[i])
+            time.sleep(a.rest or 0.01)
             w, c = run_once(argvs[i]); wall[i].append(w); cpu[i].append(c)
     out["cases"][case] = {i: dict(wall_ms=summary(wall[i]), cpu_ms=summary(cpu[i]),
-                                  peak_mb=statistics.median(peak_mb(argvs[i]) for _ in range(3)),
+                                  peak_mb=None if a.rest else statistics.median(peak_mb(argvs[i]) for _ in range(3)),
                                   raw_wall_ms=[round(x, 3) for x in wall[i]]) for i in impls}
-    print(case, {i: f"{r['wall_ms']['median']:.1f} ms (min {r['wall_ms']['min']:.1f}), cpu {r['cpu_ms']['median']:.1f} ms, peak {r['peak_mb']:.1f} MB"
+    print(case, {i: f"{r['wall_ms']['median']:.1f} ms (min {r['wall_ms']['min']:.1f}), cpu {r['cpu_ms']['median']:.1f} ms, peak {r['peak_mb'] or 0:.1f} MB"
                  for i, r in out["cases"][case].items()}, flush=True)
 with open(a.out, "w") as f:
     json.dump(out, f, indent=1)

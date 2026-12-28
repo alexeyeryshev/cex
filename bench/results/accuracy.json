@@ -1,0 +1,30 @@
+{
+ "blood": {
+  "files": 1089,
+  "error_rate": 1.8323567385043202,
+  "stock_error_rate": 1.8174595292481874,
+  "other_words": 9,
+  "other_text": 105
+ },
+ "cex": {
+  "files": 1089,
+  "error_rate": 1.8174595292481874,
+  "stock_error_rate": 1.8174595292481874,
+  "other_words": 0,
+  "other_text": 15
+ },
+ "rust": {
+  "files": 1089,
+  "error_rate": 1.8323567385043202,
+  "stock_error_rate": 1.8174595292481874,
+  "other_words": 22,
+  "other_text": 337
+ },
+ "stock": {
+  "files": 1089,
+  "error_rate": 1.8174595292481874,
+  "stock_error_rate": 1.8174595292481874,
+  "other_words": 0,
+  "other_text": 0
+ }
+}

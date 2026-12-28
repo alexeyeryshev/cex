@@ -20,7 +20,7 @@ fetch() {  # FILE URL SHA256
 fetch rust/app.zip https://github.com/anomalyco/hex/releases/download/v3.9.1/hex-3.9.1-macos-arm64.zip \
     5ff121c1438710d85830904ccf0c7100b607acbdca07272166e6235ff250e277 &
 fetch blood/app.dmg https://anoma.ly/release/hex/desktop/beta/macos-arm64-dmg \
-    5534f899e9ab58b35c1effdee8e5968be6c161a202ccdfcc9e15afaf484ce37d &
+    a8d4b389d9e6dc9e63561176d1be10c6ed1cc454829ab308d3334be198246e03 &
 wait
 [ -d rust/x ] || ditto -x -k rust/app.zip rust/x
 if [ ! -d blood/x ]; then

@@ -5,12 +5,7 @@
 
 #define ACCELERATE_NEW_LAPACK
 #include <Accelerate/Accelerate.h>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
-#include <limits>
 #include <utility>
 
 namespace cex {
@@ -18,6 +13,7 @@ namespace {
 
 constexpr int kWorkers = 3;       // Plus the caller. More threads gain nothing on a 2560-row product.
 constexpr int kChunkGroups = 80;  // 320 rows
+constexpr int kLargest = 4096;    // More than each model has.
 
 int argmax(const float * x, int n, float & peak) {
     vDSP_Length at = 0;
@@ -59,18 +55,11 @@ void lstm_gates(const float * gates, const float * c, int n, float * next_h, flo
 std::unique_ptr<RnntDecoder> RnntDecoder::from_gguf(const std::string & path) {
     const std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(
         gguf_init_from_file(path.c_str(), { .no_alloc = true, .ctx = nullptr }), gguf_free);
-    if (!meta) return nullptr;
-
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    struct stat st{};
-    if (fd < 0 || ::fstat(fd, &st) != 0) return ::close(fd), nullptr;
-    const auto size = static_cast<size_t>(st.st_size);
-    void *     map  = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
-    if (map == MAP_FAILED) return nullptr;
-
+    auto file = MappedFile::open(path);
+    if (!meta || !file) return nullptr;
     std::unique_ptr<RnntDecoder> d(new RnntDecoder);
-    d->file_ = std::shared_ptr<void>(map, [size](void * p) { ::munmap(p, size); });
+    d->file_         = std::move(*file);
+    const auto bytes = d->file_.bytes();
 
     const auto u32 = [&](const char * key) -> int {
         const int64_t k = gguf_find_key(meta.get(), key);
@@ -79,7 +68,7 @@ std::unique_ptr<RnntDecoder> RnntDecoder::from_gguf(const std::string & path) {
     const int H = d->hidden_ = u32("stt.parakeet.predictor.hidden");
     const int J = d->joint_ = u32("stt.parakeet.joint.hidden");
     const int V = d->vocab_ = u32("stt.parakeet.predictor.vocab");
-    if (u32("stt.parakeet.predictor.n_layers") != kLayers || H <= 0 || J <= 0 || V <= 1 || H % 32 || J % 32) return nullptr;
+    if (u32("stt.parakeet.predictor.n_layers") != kLayers || H <= 0 || H > kLargest || J <= 0 || J > kLargest || V <= 1 || V > 1 << 20 || H % 32 || J % 32) return nullptr;
 
     // Returns the tensor data if it is Q8_0 with exactly rows * cols values inside the file.
     const auto q8 = [&](const char * name, int rows, int cols) -> const uint8_t * {
@@ -87,8 +76,8 @@ std::unique_ptr<RnntDecoder> RnntDecoder::from_gguf(const std::string & path) {
         if (t < 0 || gguf_get_tensor_type(meta.get(), t) != GGML_TYPE_Q8_0) return nullptr;
         const size_t want  = static_cast<size_t>(rows) * (cols / 32) * Q8Matrix::kFileBlock;
         const size_t start = gguf_get_data_offset(meta.get()) + gguf_get_tensor_offset(meta.get(), t);
-        if (gguf_get_tensor_size(meta.get(), t) != want || start > size || want > size - start) return nullptr;
-        return static_cast<const uint8_t *>(map) + start;
+        if (gguf_get_tensor_size(meta.get(), t) != want || start > bytes.size() || want > bytes.size() - start) return nullptr;
+        return bytes.data() + start;
     };
     const uint8_t * wx0 = q8("pred.lstm.0.Wx", 4 * H, H), * wh0 = q8("pred.lstm.0.Wh", 4 * H, H);
     const uint8_t * wx1 = q8("pred.lstm.1.Wx", 4 * H, H), * wh1 = q8("pred.lstm.1.Wh", 4 * H, H);
@@ -130,7 +119,7 @@ void RnntDecoder::predict(const transcribe_parakeet_decoder_weights_view & w, in
         if (l > 0) {
             xs = quantize(input, qx_.data(), H);
         } else if (use_x) {
-            alignas(16) float row[4096];
+            alignas(16) float row[kLargest];
             const uint8_t *   src = embed_ + static_cast<size_t>(token) * (H / 32) * Q8Matrix::kFileBlock;
             for (int b = 0; b < H / 32; ++b, src += Q8Matrix::kFileBlock) {
                 __fp16 s;
@@ -163,6 +152,31 @@ void RnntDecoder::predict(const transcribe_parakeet_decoder_weights_view & w, in
     accumulate(pred_, qx_.data(), s, 0, pred_.groups, pred_proj_.data());
 }
 
+bool RnntDecoder::multiply(const float * weights, int rows, int cols, const float * x, float * out) {
+    auto known = std::ranges::find(unpacked_, weights, &decltype(unpacked_)::value_type::first);
+    if (known == unpacked_.end()) {
+        const Q8Matrix * const all[] = { &wx_[0], &wx_[1], &wh_[0], &wh_[1], &pred_, &out_ };
+        const auto             m     = std::ranges::find_if(all, [&](const Q8Matrix * q) {
+            if (q->rows != rows || q->cols != cols) return false;
+            for (int c = 0; c < cols; ++c)
+                if (q->at(0, c) != weights[c] || q->at(rows - 1, c) != weights[static_cast<size_t>(rows - 1) * cols + c]) return false;
+            return true;
+        });
+        if (m == std::end(all)) return false;
+        known = unpacked_.insert(known, { weights, *m });
+    }
+    if (!awake_) awake_.emplace(*team_);
+    const Q8Matrix & m = *known->second;
+    const float      s = quantize(x, qx_.data(), cols);
+    product_.assign(static_cast<size_t>(m.groups) * 4, 0);
+    team_->run((m.groups + kChunkGroups - 1) / kChunkGroups, [&](uint32_t i) {
+        const int first = static_cast<int>(i) * kChunkGroups;
+        accumulate(m, qx_.data(), s, first, std::min(first + kChunkGroups, m.groups), product_.data());
+    });
+    std::copy_n(product_.data(), rows, out);
+    return true;
+}
+
 const float * RnntDecoder::joint(const transcribe_parakeet_decoder_weights_view & w, const float * enc) {
     for (int k = 0; k < joint_; k += 4)
         vst1q_f32(hid_.data() + k, vmaxq_f32(vaddq_f32(vld1q_f32(enc + k), vld1q_f32(pred_proj_.data() + k)), vdupq_n_f32(0)));
@@ -181,7 +195,7 @@ int RnntDecoder::decode(const transcribe_parakeet_decoder_weights_view & w, cons
                         const transcribe_parakeet_decode_capture * capture) {
     const bool streaming = io_h && io_c && io_last_token;
     if (capture || w.head_kind != 1 || w.activation != 0 || w.pred_hidden != hidden_ || w.pred_n_layers != kLayers ||
-        w.joint_h != joint_ || w.joint_n != vocab_ || w.pred_vocab != vocab_ || hidden_ > 4096 || !w.joint_enc_b ||
+        w.joint_h != joint_ || w.joint_n != vocab_ || w.pred_vocab != vocab_ || !w.joint_enc_b ||
         !w.joint_pred_b || !w.joint_out_b || n_frames <= 0)
         return -1;
 
@@ -239,3 +253,16 @@ int RnntDecoder::decode(const transcribe_parakeet_decoder_weights_view & w, cons
 }
 
 }  // namespace cex
+
+// ggml calls this function first for a product on the CPU: each row of `c` is the matrix `a` times a row of `b`. The linker
+// binds the reference to this definition, as in cold_start.cpp. The result false selects the code of ggml.
+bool llamafile_sgemm(const ggml_compute_params * p, int64_t rows, int64_t vectors, int64_t cols, const void * a, int64_t a_step, const void * b, int64_t b_step, void * c, int64_t c_step, int a_type, int b_type, int) {
+    cex::RnntDecoder * const d = cex::RnntDecoder::active_;
+    if (!d || p->threads != 1 || a_type != GGML_TYPE_F32 || b_type != GGML_TYPE_F32) return false;
+    const auto   m = static_cast<int>(rows), n = static_cast<int>(vectors), k = static_cast<int>(cols);
+    const auto * w = static_cast<const float *>(a), * x = static_cast<const float *>(b);
+    const auto   out = static_cast<float *>(c);
+    if (n != 1 || !d->multiply(w, m, k, x, out))
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n, m, k, 1, x, static_cast<int>(b_step), w, static_cast<int>(a_step), 0, out, static_cast<int>(c_step));
+    return true;
+}
