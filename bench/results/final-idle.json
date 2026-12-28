@@ -1,0 +1,46 @@
+{
+ "cex": {
+  "runs": [
+   {
+    "footprint_mb": 15.827808,
+    "peak_mb": 16.188256,
+    "threads": 6
+   },
+   {
+    "footprint_mb": 15.827832,
+    "peak_mb": 16.2702,
+    "threads": 6
+   },
+   {
+    "footprint_mb": 15.795064,
+    "peak_mb": 16.18828,
+    "threads": 6
+   }
+  ],
+  "footprint_mb": 15.827808,
+  "peak_mb": 16.18828,
+  "threads": 6
+ },
+ "rust": {
+  "runs": [
+   {
+    "footprint_mb": 37.700616,
+    "peak_mb": 128.467976,
+    "threads": 28
+   },
+   {
+    "footprint_mb": 37.96276,
+    "peak_mb": 128.599048,
+    "threads": 28
+   },
+   {
+    "footprint_mb": 37.897224,
+    "peak_mb": 128.664584,
+    "threads": 28
+   }
+  ],
+  "footprint_mb": 37.897224,
+  "peak_mb": 128.599048,
+  "threads": 28
+ }
+}

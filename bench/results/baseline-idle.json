@@ -1,0 +1,47 @@
+{
+ "rust": {
+  "runs": [
+   {
+    "footprint_mb": 38.323184,
+    "peak_mb": 129.15608,
+    "threads": 28
+   },
+   {
+    "footprint_mb": 38.028296,
+    "peak_mb": 128.746504,
+    "threads": 28
+   },
+   {
+    "footprint_mb": 38.06104,
+    "peak_mb": 128.74648,
+    "threads": 28
+   }
+  ],
+  "footprint_mb": 38.06104,
+  "peak_mb": 128.746504,
+  "threads": 28
+ },
+ "blood": {
+  "runs": [
+   {
+    "footprint_mb": 70.632432,
+    "peak_mb": 233.161712,
+    "threads": 11
+   },
+   {
+    "footprint_mb": 64.668656,
+    "peak_mb": 231.2284,
+    "threads": 12
+   },
+   {
+    "footprint_mb": 64.291824,
+    "peak_mb": 231.048176,
+    "threads": 11
+   }
+  ],
+  "footprint_mb": 64.668656,
+  "peak_mb": 231.2284,
+  "threads": 11
+ },
+ "note": "The blood values are not valid: without its macOS permissions, Blood Hex opened its settings window."
+}
