@@ -5,13 +5,8 @@
 <h1 align="center">Cex</h1>
 
 <p align="center">
-  <b>Voice dictation for the Mac, in C++26.</b><br>
-  Hold a key, speak, and release the key. The text is in the app that you use.<br>
-  The speech model runs on your Mac, and no audio leaves it.
-</p>
-
-<p align="center">
-  <img src="docs/pictures/pill.png" width="588" alt="A dark pill with a gold rim shows the words while the user speaks">
+  <b>A clone of <a href="https://github.com/anomalyco/hex">Hex</a> in C++26, made for one comparison.</b><br>
+  How fast and how small is the same dictation app in modern C++, compared with its Rust and Blood versions?
 </p>
 
 <p align="center">
@@ -24,9 +19,15 @@
 
 ## The same app in Rust, Blood, and C++
 
-[Hex](https://github.com/anomalyco/hex) is a dictation app with two public versions: Hex 3 in Rust, and Hex 4 in the language
-Blood. Cex is the third one. It has the features of Hex 4 and uses the same speech model, but all of its code is new. So this is
-one app in three languages.
+[Hex](https://github.com/anomalyco/hex) is a voice dictation app with two public versions: Hex 3 in Rust, and Hex 4 in the
+language Blood. [The post of 26 December 2026](https://x.com/kitlangton/status/2136945304448733466) compares these two. Cex adds
+C++ to this comparison: it has the features of Hex 4 and uses the same speech model, but its code is new. So this is one app in
+three languages.
+
+**On macOS, Cex has more features than Hex 4.0.0-beta.23, the Blood version in this comparison.** Of the 349 features of
+Hex 3.9.1, Cex has 195 completely, and this Blood version has 163. For example, Cex knows more call services, finishes the
+transcript of a meeting after a crash, and has commands such as `cex logs`. The newer beta.26 adds screenshot features that Cex
+does not have yet. [docs/FEATURES.md](docs/FEATURES.md#compared-with-hex-391) has the differences.
 
 <p align="center">
   <a href="docs/BENCHMARKS.md"><img src="docs/pictures/numbers.jpg" width="760" alt="A table with the numbers of Rust Hex, Blood Hex, and Cex, and with the factors. The text below the picture has the same numbers."></a>
@@ -65,9 +66,19 @@ many times smaller or faster Cex is.
 - **The words are the same.** The word error rates come from 1,089 recordings of human speech.
 - **From the key to the paste, Cex needs 51 ms** if your last word ends 100 ms before you release the key.
 
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md) has all results, their conditions and limits, and the commands that repeat them.
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md) has all results beside the numbers of the post. It also has their conditions and limits,
+and the commands that repeat them.
 
 ## What it does
+
+Cex does the same as Hex. Hold a key, speak, and release the key: the text is in the app that you use. The speech model runs on
+your Mac, and no audio leaves it.
+
+<p align="center">
+  <img src="docs/pictures/pill.png" width="588" alt="A dark pill with a gold rim shows the words while the user speaks">
+</p>
+
+The pictures show "Holy", the theme that Cex adds. The themes and the app icons of Hex are also in the choices.
 
 <table>
   <tr>
@@ -91,7 +102,8 @@ many times smaller or faster Cex is.
 - **Command line and API:** all data without the app, a control socket, and a local HTTP API with a token.
 - **App:** a first-run guide, 22 speech models, three themes, six app icons, and an import from Hex 3 and Hex 4.
 
-[docs/FEATURES.md](docs/FEATURES.md) has each feature with its state, and it compares the features of the three apps.
+[docs/FEATURES.md](docs/FEATURES.md) has each feature with its state. It also lists the differences: what Cex does not have, and
+the features of Hex 3.9.1 that Cex has and Hex 4 does not.
 
 ## Install
 

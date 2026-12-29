@@ -30,6 +30,8 @@ screen, device, or permission.
 - Decorators in the scripts of the user. `enum`, `namespace`, and parameter properties do not work in Hex 4 either.
 - A release server for updates. The updater works, but `Info.plist` contains no address.
 - A release that Apple notarized. macOS asks for the permissions again after each build without a certificate.
+- The capture features that Hex 4 got after beta.23. For example, beta.26 of 29 December takes the previous area again and puts
+  other pictures into a screenshot. It also keeps private copies of captures, and it can add a wallpaper around a window.
 
 ## Compared with Hex 3.9.1
 
@@ -40,8 +42,9 @@ gives these numbers. The list comes from the source of the three apps, and not f
 | --- | ---: | ---: | ---: |
 | On the normal pages and in the command line | 224 | 106, 41 | 138, 33 |
 | Labs, which are off at the start | 125 | 57, 18 | 57, 18 |
+| **Together** | **349** | **163, 59** | **195, 51** |
 
-Cex has these features of 3.9.1, and Hex 4 does not have them:
+Cex has these features of 3.9.1. Hex 4.0.0-beta.23 does not have them, or has only a part of them:
 
 - **Dictation:** the question before a cancel, Return in a hold, the clean-up with the language "Auto", shortcuts with Secure
   Input, and no invented lines such as "Subtitles by …".
