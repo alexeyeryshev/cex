@@ -29,7 +29,7 @@ screen, device, or permission.
 - A way to read the page of a browser with AppleScript. Cex reads it with the Accessibility functions of macOS.
 - Decorators in the scripts of the user. `enum`, `namespace`, and parameter properties do not work in Hex 4 either.
 - A release server for updates. The updater works, but `Info.plist` contains no address.
-- A signature of Apple. macOS asks for the permissions again after each local build.
+- A release that Apple notarized. macOS asks for the permissions again after each build without a certificate.
 
 ## Compared with Hex 3.9.1
 

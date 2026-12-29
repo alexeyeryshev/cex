@@ -175,6 +175,8 @@ Each document in `docs/features` lists the exact points.
 
 ## License
 
-The files of this repository that come from other projects are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Cex has the [MIT license](LICENSE). Some of its files come from other projects, and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) has their list and their licenses.
+
 Hex gave Cex its features, and [the post of 26 December 2026](https://x.com/kitlangton/status/2136945304448733466) about its
 Blood version gave the idea for the comparison.

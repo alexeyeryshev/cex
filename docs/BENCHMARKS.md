@@ -61,6 +61,8 @@ The picture in the README has only the rows with a number of our own for all thr
   4.0.0-beta.12 and Cex 0.2. A test with the old and the new versions in turns showed no difference.
 - The memory at rest changes with the state of macOS. Two tests on 29 December gave 36.0 and 38.4 MB for Rust Hex, and 22.8 and
   27.9 MB for Blood Hex. So only numbers of the same test are comparable, and the table has one test for all three.
+- Both Hex apps have the signature of a certificate, and the Cex of these tests has a local signature. A test with both kinds of
+  Cex in turns showed the cost of a certificate: 0.1 ms for a search, and 0.5 ms for a transcription.
 - The icon in the menu bar needs about 8 MB of the memory of Cex. These are data of macOS, which it loads for each app with such
   an icon.
 - The Dock can still show the old icon of an app after an update. So Cex gives its icon to the Dock itself until the next login.

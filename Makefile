@@ -13,7 +13,7 @@ OUT     ?= build$(if $(DEV),/dev)
 APP     := $(OUT)/Cex.app/Contents
 comma   := ,
 Q       := $(if $(V),,@)
-# The signature. macOS asks for the permissions again after each build with the ad-hoc signature "-".
+# The certificate for the signature. macOS asks for the permissions again after each build with the ad-hoc signature "-".
 SIGN    ?= -
 
 TARGET   := -mcpu=apple-m1 -mmacosx-version-min=15.0
@@ -72,14 +72,22 @@ $(APP)/Frameworks/libcexengine.dylib: $(call archives,engine,$(OBJ))
 	@mkdir -p $(@D)
 	$(Q)$(CXX) $(call link,engine,$(OBJ)) -dynamiclib -install_name @rpath/libcexengine.dylib -Wl,-exported_symbol,_cex_engine_library -o $@
 
+# This file changes only if SIGN changes. Then the app gets a new signature.
+$(OUT)/signer: FORCE
+	@mkdir -p $(@D)
+	@echo "$(SIGN)" | cmp -s - $@ || echo "$(SIGN)" > $@
+FORCE:
+# `codesign` writes a line for each signature that it replaces. So its words are only of interest after an error.
+sign = words=$$(codesign --force --sign "$(SIGN)" $1 2>&1) || { echo "$$words" >&2; exit 1; }
+
 RESOURCES := $(shell find resources -type f -not -name Info.plist -not -name '.*' 2>/dev/null)
-$(APP)/_CodeSignature/CodeResources: $(APP)/MacOS/cex $(APP)/MacOS/cex-tools $(APP)/MacOS/cex-app $(APP)/Frameworks/libcexengine.dylib resources/Info.plist $(RESOURCES) THIRD_PARTY_NOTICES.md
+$(APP)/_CodeSignature/CodeResources: $(APP)/MacOS/cex $(APP)/MacOS/cex-tools $(APP)/MacOS/cex-app $(APP)/Frameworks/libcexengine.dylib resources/Info.plist $(RESOURCES) LICENSE THIRD_PARTY_NOTICES.md $(OUT)/signer
 	@mkdir -p $(APP)/Resources
 	@cp resources/Info.plist $(APP)/Info.plist
 	@rsync -a --delete --exclude Info.plist --exclude '.*' resources/ $(APP)/Resources/
-	@cp $(ENGINE)/metallib/*.metallib THIRD_PARTY_NOTICES.md $(APP)/Resources/
-	@codesign --force --sign "$(SIGN)" $(APP)/Frameworks/libcexengine.dylib $(APP)/MacOS/cex $(APP)/MacOS/cex-tools 2>&1 | grep -v "replacing existing" || true
-	@codesign --force --sign "$(SIGN)" $(OUT)/Cex.app 2>&1 | grep -v "replacing existing" || true
+	@cp $(ENGINE)/metallib/*.metallib LICENSE THIRD_PARTY_NOTICES.md $(APP)/Resources/
+	@$(call sign,$(APP)/Frameworks/libcexengine.dylib $(APP)/MacOS/cex $(APP)/MacOS/cex-tools)
+	@$(call sign,$(OUT)/Cex.app)
 	@echo "$(OUT)/Cex.app"
 
 # Unit tests. `tests/unit/NAME.cpp` or `NAME.mm` tests the module NAME. SAN=thread selects another sanitizer.
@@ -116,6 +124,6 @@ $(OUT)/test/latency: bench/latency.mm tests/paste_fakes.h $(call archives,latenc
 clean:
 	rm -rf build
 
-.PHONY: app clean test test-app $(addprefix test-,$(TESTS))
+.PHONY: app clean test test-app FORCE $(addprefix test-,$(TESTS))
 .SECONDARY:
 -include $(shell find $(OBJ) $(TEST) -name '*.d' 2>/dev/null)
