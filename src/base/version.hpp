@@ -3,5 +3,5 @@
 #include <string_view>
 
 namespace cex {
-inline constexpr std::string_view kVersion = "0.4.1";
+inline constexpr std::string_view kVersion = "0.4.2";
 }

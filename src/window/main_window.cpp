@@ -70,13 +70,13 @@ void MainView::draw(Ui & ui) {
     const Rect    area = page_area(ui.size());
     ui.canvas().fill(ui.bounds(), t.window);
     ui.canvas().fill(area, t.page, size::body_radius);
-    if (t.skin == Skin::holy) grail_.draw(ui, area);
+    if (t.skin == Skin::holy) light_.draw(ui, area);
     {
         const auto visit = ui.scope(visit_);
         if (const auto & pane = page(tab_).pane) pane->draw(ui, area);
         else page_header(ui, area, info(tab_).title);
     }
-    if (t.skin != Skin::holy) ui.canvas().border(area, { t.divider, 0.5f }, size::body_radius);
+    ui.canvas().border(area, { t.divider, 0.5f }, size::body_radius);
     show_note(ui, area);
     sidebar(ui);
     footer(ui);

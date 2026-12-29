@@ -22,7 +22,7 @@ and the names of the new look are different. The comparison with the pictures of
 | Keys | ⌘1 to ⌘8, ⌘, for General, ⌘K, ⌘/, and ⌘W. ⌘F goes to the search of the page, or to the quick find. Escape closes the open part first, and then the window. | done | Test |
 | Size and position | At least 660 × 560 points. macOS remembers the frame for the next time. | done | Not run |
 | Theme | Holy, Standard, or Blood; dark, light, or as macOS. A change shows at once. | done | Test of the contrast; pictures; a change in an open window: not run |
-| Holy | The look of the picture with the numbers, and the look of a new installation: gold on brown or on white, titles with the font Cinzel, and a gold frame with pearls around the page. A hexagon of light stands on the frame. Hex 4 does not have it. The frame needs 4 to 6 ms for a new size of the window, and 0.1 ms at the same size. | done | Test; pictures; measured |
+| Holy | The look of the picture with the numbers, and the look of a new installation: gold on brown or on white, titles with the font Cinzel, and a soft light from above on the title bar. Hex 4 does not have it. | done | Test; pictures |
 | Files | The user drops audio or video files on the window, and Cex transcribes them. While the pointer holds the files, the window shows "Drop audio to transcribe". | done | Test; compared; a real drag: not run |
 | Notes | A short answer of the app, such as "Copied capture to clipboard", stays at the lower edge of the page for 4 seconds. It takes no clicks, and the next note replaces it. With reduced motion, it only fades. | done | Test; the setting of macOS: not run |
 | Another window gets the keyboard | The text field loses the caret, and a recording of a shortcut stops. | done | Not run |

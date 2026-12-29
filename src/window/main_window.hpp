@@ -8,7 +8,7 @@
 #pragma once
 #include "../ui/window.hpp"
 #include "find.hpp"
-#include "grail.hpp"
+#include "holy_light.hpp"
 #include "shortcuts.hpp"
 
 namespace cex {
@@ -57,7 +57,7 @@ class MainView : NoCopy {
     std::string                        note_;
     double                             note_end_ = 0;  // 0: the next frame starts the time.
     ui::Image                          icon_;
-    Grail                              grail_;
+    HolyLight                          light_;
     std::optional<AppIcon>             icon_of_;
 
     Page & page(Tab tab);

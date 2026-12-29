@@ -292,23 +292,27 @@ TEST("a note of the app") {
 
     CHECK(w.stage.press("Based on Hex 4") && opened == "https://github.com/anomalyco/hex");
 }
-TEST("the page has a gold frame in the Holy theme") {
-    // The page starts at { 196, 8 } and ends 8 points before the edge of the window.
-    const auto look = [](Skin skin, bool dark, Point at) {
-        TestPane::Log  log;
-        TestWindow     w({ { Tab::general, make_pane(log) } }, { .dark = dark, .skin = skin });
-        const uint32_t p = w.stage.pixels()[size_t(at.y * 2) * size_t(size::window_w * 2) + size_t(at.x * 2)];
-        return std::array{ int(p & 255), int(p >> 8 & 255), int(p >> 16 & 255) };
-    };
-    const Rect page = page_area({ size::window_w, size::window_h });
+TEST("the title bar has light in the Holy theme") {
+    const Rect  page   = page_area({ size::window_w, size::window_h });
+    const float middle = std::round(page.center().x);
     for (const bool dark : { true, false })
-        for (const Point at : { Point{ page.x + 200, page.y - 0.75f }, { page.right() + 0.75f, page.y + 60 } }) {
-            const auto holy = look(Skin::holy, dark, at), standard = look(Skin::standard, dark, at);
-            CHECK(holy[0] > holy[1] + 15 && holy[1] > holy[2] + 15);
-            CHECK(std::abs(standard[0] - standard[2]) < 8);
+        for (const Skin skin : { Skin::holy, Skin::standard }) {
+            const Theme   theme = make_theme(dark, skin);
+            TestPane::Log log;
+            TestWindow    w({ { Tab::general, make_pane(log) } }, { .dark = dark, .skin = skin });
+            const auto    pixels = w.stage.pixels();
+            const auto    gold   = [](int red, int blue) { return red - blue; };
+            const auto    at     = [&](float x, float y) {
+                const uint32_t p = pixels[size_t(y * 2) * size_t(size::window_w * 2) + size_t(x * 2)];
+                return gold(int(p & 255), int(p >> 16 & 255));
+            };
+            const auto flat = [&](Color c) { return gold(int(std::lround(c.r * 255)), int(std::lround(c.b * 255))); };
+            CHECK((at(middle, page.y + 3) > flat(theme.page) + 20) == (skin == Skin::holy));
+            CHECK(std::abs(at(middle, page.y + size::header - 2) - flat(theme.page)) <= 2);  // It ends before the line below the title.
+            // Around the page, there is only the color of the window.
+            for (const auto & [x, y] : { std::pair(middle, page.y - 2), { page.x + 200, page.y - 2 }, { page.right() + 2, page.y + 60 }, { middle, page.bottom() + 2 } })
+                CHECK(std::abs(at(x, y) - flat(theme.window)) <= 1);
         }
-    const auto stone = look(Skin::holy, true, { std::round(page.center().x), page.y + 0.5f });  // The middle of the hexagon of light.
-    CHECK(stone[0] > 240 && stone[1] > 230 && stone[2] > 180);
 }
 TEST("a closed window") {
     TempFolder     dir;
