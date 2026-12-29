@@ -5,14 +5,14 @@
 namespace cex {
 namespace {
 
-constexpr auto kStable = 2s, kStablePage = 20s;  // Shorter use of the microphone is not a call.
+constexpr auto kStable = 2s, kStableNotes = 20s;  // Shorter use of the microphone is not a call.
 constexpr auto kDropout = 2s;                    // A call app can lose the microphone for a moment.
 constexpr auto kOffer = 20s, kQuiet = 60s;
 constexpr auto kEnded = 3s, kStop = 30s;         // The end of a call, and then the time to keep the recording.
 constexpr auto kSleep = 10s;                     // An update that is so late means that the Mac slept.
 
-// An unknown page and Slack also use the microphone for short voice notes.
-Clock::duration stable_time(const Call & c) { return !c.known || c.key == kSlackKey ? kStablePage : kStable; }
+// An unknown page and an app for messages also use the microphone for short voice notes.
+Clock::duration stable_time(const Call & c) { return !c.known || c.notes ? kStableNotes : kStable; }
 
 }  // namespace
 
@@ -74,13 +74,13 @@ CallDetector::Action CallDetector::look(std::span<const Call> calls, const Setti
         if (offer_) return Action::none;
     }
 
-    const auto next = std::ranges::find_if(calls, [&](const Call & c) { return !(quiet_ && quiet_->key == c.key) && policy_of(s, c.key) != MeetingPolicy::never_offer; });
+    const auto next = std::ranges::find_if(calls, [&](const Call & c) { return !(quiet_ && quiet_->key == c.key) && policy_of(s, c) != MeetingPolicy::never_offer; });
     const bool here = next != calls.end() && next->key == candidate_.call.key;
     if (next == calls.end()) return left(candidate_.away, false, kDropout), Action::none;
     if (left(candidate_.away, here, kDropout) || !here || slept) candidate_ = { *next, now, {} };
     candidate_.call = *next;
     if (now < candidate_.since + stable_time(*next)) return Action::none;
-    if (policy_of(s, next->key) == MeetingPolicy::ask) return offer_ = Offer{ *next, now + kOffer, {} }, Action::none;
+    if (policy_of(s, *next) == MeetingPolicy::ask) return offer_ = Offer{ *next, now + kOffer, {} }, Action::none;
     candidate_.since = now;  // If the recorder is busy, the action comes again.
     return Action::record;
 }

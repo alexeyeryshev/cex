@@ -23,7 +23,7 @@ CommandResult run(std::span<const Command> commands, CommandWords words, const F
 inline bool wants_help(const Args & args) { return args.given("--help") || args.given("-h"); }
 // Prints the result and ends the program.
 [[noreturn]] void finish(const CommandResult & r);
-// Continues as another program of the app, for example "cex-app". Returns only an error.
+// Continues as another program of the app, for example "cex-app", or as the program with this path. Returns only an error.
 CommandResult become(std::string_view program, std::span<const std::string_view> words);
 
 // --- For the commands ---

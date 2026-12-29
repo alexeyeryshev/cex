@@ -1,7 +1,9 @@
 #include "base/json.hpp"
+#include "base/paths.hpp"
 #include "check.hpp"
 #include "store/history.hpp"
-#include "store/settings.hpp"
+#include "store/shortcuts.hpp"
+#include "store/times.hpp"
 
 #include <algorithm>
 #include <set>
@@ -61,6 +63,131 @@ TEST("settings") {
     CHECK(*a == careful && file_exists(path + ".damaged"));
     CHECK(a.update([](Settings & s) { s.typing_wpm = 45; }) && SettingsStore(path)->meetings_retention == Retention::forever);
 }
+TEST("strict values from the command line") {
+    Settings   s;
+    const auto set   = [&](std::string_view key, std::string_view text) { const auto ok = set_setting(s, key, text); return ok ? *setting_text(s, key) : ok.error().message; };
+    for (const auto & [text, stored] : { std::pair("AUTO", "auto"), std::pair("en", "en"), std::pair(" DE ", "de"), std::pair("yue", "yue"), std::pair("zh-Hans", "zh-hans"), std::pair("pt-BR", "pt-br"),
+                                         std::pair("es-419", "es-419"), std::pair("zh-Hans-CN", "zh-hans-cn") })
+        CHECK_EQ(set("model_lang", text), stored);
+    for (const char * bad : { "", "   ", "../..", "en/us", "en\\us", "en us", "en_US", "123", "a", "abcd", "en-", "-en", "en--us", "en-x", "en-123456789", "en-hans-cn-extra", "en.us", "é" })
+        CHECK_EQ(set("model_lang", bad), std::format("model_lang does not accept the value \"{}\" (expected auto or ISO language code)", bad));
+    CHECK_EQ(s.model_lang, "zh-hans-cn");
+    // The error tells what is right. A setting of Hex 4 with another name is the same setting.
+    CHECK_EQ(set("hud_height", "99"), "hud_height does not accept the value \"99\" (expected 26|28|30)");
+    CHECK(set("labs_hud_height", "true") == "1" && set("labs_hud_bottom_gap", " 0 ") == "0" && set("labs_hud_bottom_gap", "400") == "400" && s.hud_height == Settings().hud_height);
+    for (const char * bad : { "401", "-1", "abc", "" }) CHECK_EQ(set("labs_hud_bottom_gap", bad), std::format("labs_hud_bottom_gap does not accept the value \"{}\" (expected 0..400)", bad));
+    CHECK_EQ(set("meetings_retention", "off"), "meetings_retention does not accept the value \"off\" (expected 24h|7d|30d|forever)");
+    CHECK_EQ(set("compute_device", "tpu"), "compute_device does not accept the value \"tpu\" (expected auto|metal|cpu)");
+    CHECK_EQ(set("haptics", "maybe"), "haptics does not accept the value \"maybe\" (expected true|false)");
+    CHECK_EQ(set("live_preview", "maybe"), "live_preview does not accept the value \"maybe\" (expected auto|true|false)");
+    CHECK_EQ(set("cancel_hotkey", "x"), "cancel_hotkey does not accept the value \"x\" (expected esc, none, or a shortcut such as custom:tap:F13)");
+    CHECK_EQ(set("vocabulary", "x"), "vocabulary does not accept the value \"x\" (expected a JSON list)");
+    for (const auto bad : { "stop", "a b", "ab cd", "123 456 789" })  // The dictation would not use such a phrase.
+        CHECK_EQ(set("stop_phrase_text", bad), std::format("stop_phrase_text does not accept the value \"{}\" (expected at least two words and six letters)", bad));
+    CHECK_EQ(set("stop_phrase_text", "всё готово"), "всё готово");
+    CHECK(set(" scope_style ", "silk") == "silk-braid" && s.scope == Scope::silk_braid && set("onboarding_done", "yes") == "1" && s.first_launch_done);
+}
+TEST("other forms of a value") {
+    const Settings defaults;
+    Settings       s;
+    const auto set = [&](std::string_view key, std::string_view text) { const auto ok = set_setting(s, key, text); return ok ? *setting_text(s, key) : ok.error().message; };
+    struct Case {
+        std::string_view key, text, stored;
+    };
+    const std::string long_text(300, 'x'), phrase = "stop now " + long_text, paste_last = Binding::paste_last().text();
+    const Case        cases[] = {
+        // An empty text brings back the shortcut of the first start, and "none" removes it.
+        { "paste_last_hotkey", "OFF", "none" }, { "paste_last_hotkey", "  ", paste_last }, { "capture_area_hotkey", "custom:F13", "custom:F13" }, { "capture_area_hotkey", "", "none" },
+        { "compute_device", "cpu", "cpu" }, { "compute_device", "", "auto" },
+        { "unload_idle_minutes", "15m", "15" }, { "unload_idle_minutes", "1h", "60" },
+        { "capture_timer_seconds", "+3", "3" }, { "hud_motion", "7", "sonar" }, { "hud_motion", "gmelt", "glass-melt" },
+        { "signature_text", " Ann \n Paris ", "Ann \n Paris" }, { "signature_text", long_text, std::string_view(long_text).substr(0, 200) },
+        { "stop_phrase_text", phrase, std::string_view(phrase).substr(0, 120) }, { "clipboard_phrase_text", "Paste\tTHE Clipboard", "paste the clipboard" }, { "clipboard_phrase_text", "", defaults.clipboard_phrase_text },
+        { "meetings_providers", "us.zoom.xos | Zoom | ask_each_time; teams||never;bad;x|y|sometimes;teams|Again|always", "us.zoom.xos|Zoom|ask;teams|teams|never_offer" },
+        { "replacements", "a=>b;=>c", "a=>b" }, { "snippets", "sig=>Ann;", "sig=>Ann" },
+    };
+    for (const auto & [key, text, stored] : cases) CHECK_EQ(set(key, text), stored);
+}
+TEST("a text without a rule does not delete the rules") {
+    struct Case {
+        std::string_view              key, good;
+        std::vector<std::string_view> bad;
+    };
+    const Case cases[] = {
+        { "snippets", "sig=>Ann", { "sig", "=>Ann", "a;b", "none", ";" } },
+        { "replacements", "foo=>bar", { "foo", "=>bar", "~", "off", "[]" } },
+        { "meetings_providers", "zoom|Zoom|ask", { "zoom", "zoom|Zoom", "zoom|Zoom|maybe", "|Zoom|ask", "[{}]", "[1]", R"([{"key":"a","label":"A","policy":"ask"},7])" } },
+        { "vocabulary", R"([{"term":"Ghostty"}])", { "Ghostty", "{}", "null", "[1]", "[{}]", R"([{"term":"Zig"},{}])", R"([{"term":"Zig"}] x)" } },
+        { "personal_commands", R"([{"trigger":"new para","text":"\n\n"}])", { "x", "[{}]", "[null]", "{}" } },
+        { "dictation_modes", R"([{"id":"x","name":"Mail"}])", { "Mail", "[[]]", "{}", "[{}]" } },
+    };
+    for (const auto & [key, good, bad] : cases) {
+        Settings s;
+        const bool ok = set_setting(s, key, good).has_value();
+        CHECK(ok);
+        const std::string kept = *setting_text(s, key);
+        CHECK(kept != *setting_text(Settings{}, key));
+        for (const auto text : bad) {
+            const auto set = set_setting(s, key, text);
+            CHECK_EQ(set ? "accepted" : set.error().message, std::format("{} does not accept the value \"{}\" (expected {})", key, text, setting_values(key)));
+            CHECK_EQ(*setting_text(s, key), kept);
+        }
+        CHECK(set_setting(s, key, "") || set_setting(s, key, "[]"));
+        CHECK_EQ(*setting_text(s, key), *setting_text(Settings{ .dictation_modes = {} }, key));
+    }
+}
+TEST("the values of each setting") {
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        { "hud_height", "26|28|30" },     { "haptics", "true|false" },       { "live_preview", "auto|true|false" },   { "compute_device", "auto|metal|cpu" },
+        { "snippets", "trigger=>text;trigger=>text" }, { "replacements", "from=>to;from=>to" }, { "meetings_providers", "app|name|policy;app|name|policy" }, { "signature_text", "at most 200 bytes" }, { "personal_commands", "a JSON list" }, { "no such key", "" },
+    };
+    for (const auto & [key, values] : cases) CHECK_EQ(setting_values(key), values);
+    CHECK(setting_values("scope").contains("silk-braid|") && setting_values("scope_style") == setting_values("scope"));
+    // Each of the printed names works.
+    for (const auto & key : setting_keys()) {
+        const std::string values = setting_values(key);
+        if (!values.contains('|') || values.contains(';') || values.contains(' ')) continue;
+        for (const auto value : split(values, '|')) {
+            Settings s;
+            CHECK(set_setting(s, key, value));
+        }
+    }
+}
+TEST("more than one shortcut for the dictation") {
+    const TempFolder  dir;
+    const std::string path = dir / "settings.json";
+    SettingsStore     store(path);
+    Settings          s;
+    const auto        set = [&](std::string_view text) { const auto ok = set_setting(s, "extra_dictation_hotkeys", text); return ok ? *setting_text(s, "extra_dictation_hotkeys") : ok.error().message; };
+    // The comma and the semicolon are keys too.
+    CHECK_EQ(set("custom:auto:Key119\ncustom:tap:F13  custom:ctrl+, custom:2x:ctrl+;"), "custom:auto:End custom:tap:F13 custom:ctrl+, custom:2x:ctrl+;");
+    for (const char * none : { "", "  ", "none", "OFF", "disabled" }) CHECK(set(none).empty() && s.extra_dictation_hotkeys.empty());
+    // The way to press the keys does not make them different.
+    CHECK_EQ(set("custom:auto:End custom:tap:End"), "custom:auto:End conflicts with Extra shortcut 2");
+    CHECK_EQ(set("custom:F13 option-tap"), "option-tap conflicts with Primary shortcut");
+    CHECK_EQ(set("custom:F13 custom:opt+shift+V"), "custom:opt+shift+V conflicts with Paste last");
+    CHECK_EQ(set("custom:F13 custom:F14 custom:F15 custom:Home custom:End"), "at most 4 extra dictation shortcuts");
+    CHECK(set("custom:auto:End bogus").contains("(expected at most 4 shortcuts") && s.extra_dictation_hotkeys.empty());
+
+    // Each slot of the pages. `taken_by` ignores its own slot.
+    set_keys(s, extra_slot(0), Binding::parse("custom:End"));
+    set_keys(s, extra_slot(1), Binding::parse("fn"));
+    set_keys(s, extra_slot(0), Binding::parse("custom:tap:End"));
+    CHECK(keys_of(s, extra_slot(0))->text() == "custom:tap:End" && keys_of(s, extra_slot(1))->text() == "fn" && !keys_of(s, extra_slot(2)));
+    CHECK(taken_by(s, *Binding::parse("custom:End"), extra_slot(0)).empty() && taken_by(s, *Binding::parse("custom:End"), extra_slot(1)) == "Extra shortcut 1");
+    CHECK(taken_by(s, *Binding::parse("right-option"), extra_slot(2)) == "Primary shortcut" && name_of(Slot::text) == "Capture OCR");
+    set_keys(s, extra_slot(0), {}), set_keys(s, extra_slot(3), {});
+    CHECK_EQ(*setting_text(s, "extra_dictation_hotkeys"), "fn");
+    set_keys(s, Slot::cancel, Binding{ .key = key::escape, .press = Press::tap });
+    CHECK(s.cancel_hotkey == CancelKey{});
+
+    // A new main shortcut removes the extra one with the same keys. A file that somebody changed cannot have more than four.
+    CHECK(store.update([](Settings & n) { n.extra_dictation_hotkeys = { *Binding::parse("custom:End"), *Binding::parse("fn") }; }));
+    CHECK(store.update([](Settings & n) { n.hotkey = *Binding::parse("fn-tap"); }) && setting_text(*store, "extra_dictation_hotkeys") == "custom:End");
+    CHECK(write_file(path, R"({"extra_dictation_hotkeys":["bogus","custom:End","custom:tap:End","option","custom:F13","custom:F14","custom:F15","custom:Home"]})"));
+    store.reload();
+    CHECK_EQ(*setting_text(*store, "extra_dictation_hotkeys"), "custom:End custom:F13 custom:F14 custom:F15");
+}
 TEST("settings that Cex cannot read or does not know") {
     const TempFolder  dir;
     const std::string path = dir / "settings.json", text = R"({"meetings_retention":"30d","typing_wpm":60})";
@@ -95,6 +222,45 @@ static V find(const std::string & path, std::string_view q, size_t limit = 25) {
 }
 static bool add(const std::string & path, std::initializer_list<Entry> entries) { return History::append(path, std::span(entries.begin(), entries.size())).has_value(); }
 
+TEST("times for a search") {
+    constexpr int64_t kNow = 1'798'554'600'000, kMinute = 60'000, kHour = 60 * kMinute, kDay = 24 * kHour;  // 29 December 2026, 14:30 UTC.
+    const auto        zone = environment("TZ");
+    ::setenv("TZ", "Europe/Amsterdam", 1);
+    ::tzset();
+    struct Case {
+        std::string_view text;
+        int64_t          utc, utc_end, local, local_end;
+    };
+    const Case cases[] = {
+        { "now", kNow, kNow, kNow, kNow },
+        { "90m", kNow - 90 * kMinute, kNow - 90 * kMinute, kNow - 90 * kMinute, kNow - 90 * kMinute },
+        { " 36 H ", kNow - 36 * kHour, kNow - 36 * kHour, kNow - 36 * kHour, kNow - 36 * kHour },
+        { "3d", kNow - 3 * kDay, kNow - 3 * kDay, kNow - 3 * kDay, kNow - 3 * kDay },
+        { "2w", kNow - 14 * kDay, kNow - 14 * kDay, kNow - 14 * kDay, kNow - 14 * kDay },
+        { "today", 1'798'502'400'000, 1'798'588'800'000, 1'798'498'800'000, 1'798'585'200'000 },
+        { "Yesterday", 1'798'416'000'000, 1'798'502'400'000, 1'798'412'400'000, 1'798'498'800'000 },
+        { "2026-07-01", 1'782'864'000'000, 1'782'950'400'000, 1'782'856'800'000, 1'782'943'200'000 },  // Summer time.
+        { "2026-03-29", 1'774'742'400'000, 1'774'828'800'000, 1'774'738'800'000, 1'774'821'600'000 },  // A day with 23 hours.
+        { "2026-03-29 15:04", 1'774'796'640'000, 1'774'796'640'000, 1'774'789'440'000, 1'774'789'440'000 },
+        { "2026-12-28 15:04", 1'798'470'240'000, 1'798'470'240'000, 1'798'466'640'000, 1'798'466'640'000 },
+        { "2026-12-28T15:04:05.999+01:00", 1'798'466'645'000, 1'798'466'645'000, 1'798'466'645'000, 1'798'466'645'000 },
+        { "2026-12-28t15:04:05-0130", 1'798'475'645'000, 1'798'475'645'000, 1'798'475'645'000, 1'798'475'645'000 },
+        { "2026-12-28T15:04Z", 1'798'470'240'000, 1'798'470'240'000, 1'798'470'240'000, 1'798'470'240'000 },
+        { "1798470240", 1'798'470'240'000, 1'798'470'240'000, 1'798'470'240'000, 1'798'470'240'000 },  // Seconds, then milliseconds.
+        { "1798470240000", 1'798'470'240'000, 1'798'470'240'000, 1'798'470'240'000, 1'798'470'240'000 },
+    };
+    for (const auto & c : cases) {
+        CHECK_EQ(parse_time(c.text, kNow, {}).value_or(-1), c.utc);
+        CHECK_EQ(parse_time(c.text, kNow, { .end = true }).value_or(-1), c.utc_end);
+        CHECK_EQ(parse_time(c.text, kNow, { .local = true }).value_or(-1), c.local);
+        CHECK_EQ(parse_time(c.text, kNow, { .local = true, .end = true }).value_or(-1), c.local_end);
+    }
+    for (const std::string_view bad : { "", "soon", "d", "-3d", "3 days", "3y", "12", "2026", "2026-13-01", "2026-02-30", "2026-12-28T", "2026-12-28T25:00", "2026-12-28 15", "2026-12-28T15:04:05x", "1969-12-31", "99999999d" })
+        for (const bool local : { false, true }) CHECK(!parse_time(bad, kNow, { .local = local }));
+    CHECK_EQ(parse_time("999999d", kNow, {}).value_or(-1), 0);
+    zone.empty() ? ::unsetenv("TZ") : ::setenv("TZ", zone.c_str(), 1);
+    ::tzset();
+}
 TEST("which entries go away") {
     constexpr int64_t kDay = 86'400'000, kNow = 1'798'000'000'000;
     CHECK(cutoff(Retention::day, kNow) == kNow - kDay && cutoff(Retention::week, kNow) == kNow - 7 * kDay && cutoff(Retention::month, kNow) == kNow - 30 * kDay);
@@ -118,6 +284,15 @@ TEST("history search") {
     const auto h = History::open(p);
     CHECK(h && h->totals().entries == 3 && h->totals().words == 9 && h->places("cache").size() == 3 && h->places("").size() == 3);
     CHECK(h->get(2)->text == "Keyboard cached été" && !h->get(9));
+
+    const std::string emoji = dir / "emoji.cexlog";
+    CHECK(add(emoji, { { .text = "party tonight" }, { .text = "hello 🥹 world" }, { .text = "party 🎉 now" } }));
+    // 🥹 is newer than Unicode 6.1, so it is a word. 🎉 is a symbol: it does not count next to a word, and it finds nothing alone.
+    const std::pair<std::string_view, V> cases[] = {
+        { "party 🎉", { "party 🎉 now", "party tonight" } }, { "🎉-party", { "party 🎉 now", "party tonight" } }, { "🎉 ♥ tonight ♥", { "party tonight" } }, { "🎉", {} }, { "🎉 ♥", {} },
+        { "nothing 🎉", {} }, { "🥹", { "hello 🥹 world" } }, { "hello 🎉 🥹", { "hello 🥹 world" } }, { "party 🥹", {} }, { "?!", { "party 🎉 now", "hello 🥹 world", "party tonight" } },
+    };
+    for (const auto & [query, want] : cases) CHECK(find(emoji, query) == want);
 }
 TEST("history search against a direct implementation") {
     const TempFolder  dir;
@@ -216,6 +391,25 @@ TEST("a history file that Cex does not know") {
     CHECK(write_file(d, before) && write_file(recordings / "rec-7.wav", "sound") && write_file(recordings / "note.txt", "text"));
     CHECK(store.clear() && store.unreadable().empty() && find(d, "").empty());
     CHECK(!file_exists(recordings / "rec-7.wav") && file_exists(recordings / "note.txt"));
+}
+TEST("an error of the history waits until somebody takes it") {
+    const TempFolder dir;
+    HistoryStore     store(dir / "later/h.cexlog", dir / "recordings");
+    int              calls = 0;
+    const auto       sub   = store.changed.connect([&] { ++calls; });
+    CHECK(make_folders(store.recordings()) && write_file(store.recordings() + "/rec-1.wav", "sound"));
+    CHECK(!store.add({ .text = "lost" }) && calls == 1);
+    CHECK_EQ(store.take_problem(), "Could not save transcript to history: cannot open h.cexlog: No such file or directory");
+    CHECK(store.take_problem().empty());
+    CHECK(!store.clear() && file_exists(store.recordings() + "/rec-1.wav"));  // Without a new file, everything stays.
+
+    // The same work succeeds later, so the error is old. Other work does not hide it.
+    CHECK(!store.add({ .text = "lost" }) && store.remove_before(1000) && !store.take_problem().empty());
+    CHECK(!store.add({ .text = "lost" }) && make_folders(dir / "later") && store.add({ .created_ms = 1, .text = "saved" }) && store.take_problem().empty());
+    CHECK(write_file(store.path(), "some other file") && !store.remove_before(1000) && store.add({ .created_ms = 1, .text = "saved" }));
+    CHECK(store.take_problem().starts_with("Could not clean up old history: "));
+    CHECK(write_file(store.path(), "some other file") && !store.remove_before(1000) && store.add({ .created_ms = 1, .text = "saved" }));
+    CHECK(store.remove_before(1000) && store.take_problem().empty() && store.open()->totals().entries == 0);
 }
 TEST("a history that is damaged in the middle") {
     const TempFolder  dir;

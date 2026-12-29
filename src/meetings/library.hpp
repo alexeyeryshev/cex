@@ -30,7 +30,7 @@ struct MeetingLibrary {
     // `speaker` is "s1", "s2", …, or "new". The result is the id of the speaker.
     Result<std::string> name_speaker(const std::string & id, std::string_view speaker, std::string_view name) const;
     Result<size_t>      delete_turn(const std::string & id, const MeetingTurn & turn) const;  // The number of lines.
-    Result<>            remove(const Meeting & m, const Trash & trash) const;                 // With its exported file.
+    Result<>            remove(const Meeting & m, const Trash & trash, bool exported = true) const;  // `exported`: also its Markdown file.
 
     // Writes the transcript, the exported file, and the manifest. An error of the exported file goes to `m.export_error`.
     Result<> publish(Meeting & m, std::span<const MeetingLine> lines) const;
@@ -47,8 +47,13 @@ struct MeetingLibrary {
 };
 
 Result<> save_manifest(const Meeting & m);
+// The folder for the Markdown files until the user selects one.
+std::string standard_exports();
 
 // The finished meetings that are older than the setting allows. `Retention::off` counts as one week.
 std::vector<Meeting> expired_meetings(std::span<const Meeting> meetings, Retention keep, int64_t now);
+// The meetings that a crash or the end of the app cut off, and that can still get a transcript. The setting would delete the
+// older ones at once.
+std::vector<Meeting> unfinished_meetings(std::span<const Meeting> meetings, Retention keep, int64_t now);
 
 }  // namespace cex

@@ -95,7 +95,8 @@ TEST("Live Words need a model that streams") {
 
 TEST("each choice changes its setting") {
     Page p;
-    CHECK(p.on("Style: Live Words") && p.on("Rim: Sanguine") && !p.shows("Motion: Zip") && !p.shows("Silk Braid"));
+    CHECK(p.on("Style: Live Words") && p.on("Rim: Grail") && !p.shows("Motion: Zip") && !p.shows("Silk Braid"));
+    CHECK(p.press("Rim: Sanguine") && p.settings().live_words_rim == Rim::sanguine);
     CHECK(p.press("Rim: Pearl") && p.settings().live_words_rim == Rim::pearl);
     CHECK(p.press("Rim: Prism") && p.settings().live_words_rim == Rim::prism);
     CHECK(p.press("Position: Notch") && p.settings().anchor == HudAnchor::notch);
@@ -116,13 +117,15 @@ TEST("each choice changes its setting") {
     CHECK(!p.shows("Position: Auto") && !p.shows("Hex Pearl") && p.shows("Theme: Blood"));
     CHECK(p.press("Style: Live Words") && p.settings().hud_visible && p.settings().live_preview == true);
 
-    CHECK(p.press("Theme: Blood") && p.settings().theme == Skin::blood);
+    CHECK(p.on("Theme: Holy") && p.press("Theme: Blood") && p.settings().theme == Skin::blood);
+    CHECK(p.press("Theme: Standard") && p.settings().theme == Skin::standard);
+    CHECK(p.press("Theme: Holy") && p.settings().theme == Skin::holy);
     CHECK(p.press("Color mode: Light") && p.settings().appearance == Appearance::light);
     CHECK(p.press("Color mode: System") && p.settings().appearance == Appearance::system);
 }
 TEST("the page shows a look that only the command line offers as the closest choice") {
-    Page a([](Settings & s) { s.live_words_rim = Rim::split; });
-    CHECK(a.on("Rim: Prism"));
+    Page a([](Settings & s) { s.live_words_rim = Rim::split; }), g([](Settings & s) { s.live_words_rim = Rim::garnet; });
+    CHECK(a.on("Rim: Prism") && g.on("Rim: Sanguine"));
     Page b([](Settings & s) { waveform(s), s.scope = Scope::ghost_matrix, s.hud_motion = HudMotion::comet; });
     CHECK(b.on("Motion: Caustic") && !b.on("Hex Pearl") && !b.on("Silk Braid"));
 }
@@ -198,6 +201,22 @@ TEST("the pill moves on the stage only while the user sees it") {
     p.w.stage.advance(2);
     CHECK(!p.w.stage.ui().next_frame());
 }
+TEST("the pill rests while another window is active") {
+    for (const bool words : { true, false }) {
+        Page       p([&](Settings & s) { s.live_preview = words; });
+        Ui         ui;
+        Canvas     none(nullptr, {}, 1);
+        double     time = 100;
+        const auto next = [&](bool active) {
+            time += 0.1;
+            for (const auto pass : { Ui::Pass::layout, Ui::Pass::draw }) ui.run(pass, [&](Ui & u) { p.w.view.draw(u); }, { { 880, 1300 }, make_theme(true), time, active }, none);
+            return ui.next_frame();
+        };
+        CHECK(next(true).has_value());
+        CHECK(!next(false) && !next(false));
+        CHECK(next(true).has_value());
+    }
+}
 TEST("the stage and the small pills take turns on a fast display") {
     Page       p(waveform);
     Canvas     none(nullptr, {}, 1);
@@ -205,7 +224,7 @@ TEST("the stage and the small pills take turns on a fast display") {
         Ui              ui;
         std::set<float> out;
         for (int i = 0; i < 20; ++i) {
-            for (const auto pass : { Ui::Pass::layout, Ui::Pass::draw }) ui.run(pass, [&](Ui & u) { p.w.view.draw(u); }, { { 880, 1300 }, make_theme(true, false), 100 + i / rate, true }, none);
+            for (const auto pass : { Ui::Pass::layout, Ui::Pass::draw }) ui.run(pass, [&](Ui & u) { p.w.view.draw(u); }, { { 880, 1300 }, make_theme(true), 100 + i / rate, true }, none);
             if (i > 1) out.insert(ui.next_area().h);
             CHECK(ui.next_frame() == 8ms);
         }
@@ -267,11 +286,11 @@ TEST("the page listens only if the microphone is open all the time") {
 
 TEST("the icons go around in a circle") {
     Page p([](Settings &) {}, { .size = { 880, 1300 } });
-    CHECK(p.on("Ruby"));
-    for (const auto icon : { AppIcon::garnet, AppIcon::capillary, AppIcon::eclipse, AppIcon::classic, AppIcon::ruby }) CHECK(p.press("Next icon") && p.settings().app_icon == icon);
+    CHECK(p.on("Grail"));
+    for (const auto icon : { AppIcon::ruby, AppIcon::garnet, AppIcon::capillary, AppIcon::eclipse, AppIcon::classic, AppIcon::grail }) CHECK(p.press("Next icon") && p.settings().app_icon == icon);
     CHECK(p.press("Previous icon") && p.settings().app_icon == AppIcon::classic);
     p.key(key::right);
-    CHECK(p.settings().app_icon == AppIcon::ruby);
+    CHECK(p.settings().app_icon == AppIcon::grail);
     p.key(key::left);
     CHECK(p.settings().app_icon == AppIcon::classic);
     CHECK(p.press("Eclipse") && p.settings().app_icon == AppIcon::eclipse && p.on("Eclipse") && !p.on("Classic"));
@@ -301,19 +320,29 @@ TEST("the Dock shows the icon of the settings") {
     [NSApplication sharedApplication];
     const auto pixels = [] { return NSApp.applicationIconImage.TIFFRepresentation; };
     NSData * const own = pixels();
-    show_in_dock(AppIcon::garnet);
-    CHECK(NSApp.applicationIconImage.size.width == 128 && ![pixels() isEqualToData:own]);
-    show_in_dock(AppIcon::ruby);  // The bundle has this one.
+    show_in_dock(AppIcon::garnet, false);
+    NSData * const garnet = pixels();
+    CHECK(NSApp.applicationIconImage.size.width == 128 && ![garnet isEqualToData:own]);
+    show_in_dock(AppIcon::grail, false);  // The bundle has this one.
     CHECK([pixels() isEqualToData:own]);
+    show_in_dock(AppIcon::grail, true);
+    CHECK(NSApp.applicationIconImage.size.width == 128 && ![pixels() isEqualToData:own] && ![pixels() isEqualToData:garnet]);
+
+    // The Dock runs since the login. A new copy of the app is younger, and the programs of macOS are older.
+    const TempFolder folder;
+    CHECK(write_file(folder / "cex-app", "new"));
+    CHECK(dock_can_be_wrong(folder / "cex-app") && dock_can_be_wrong("/no/app") && !dock_can_be_wrong("/bin/ls"));
 }
 
 TEST("pictures of the Appearance page") {
     struct Look {
         std::string_view name;
-        bool             dark, blood, waves;
+        bool             dark;
+        Skin             skin;
+        bool             waves = false;
     };
-    for (const Look & l : { Look{ "appearance", true, false, false }, { "appearance-light", false, false, false }, { "appearance-blood", true, true, false }, { "appearance-waveform", true, false, true } }) {
-        Page p([&](Settings & s) { s.live_preview = !l.waves, s.appearance = l.dark ? Appearance::dark : Appearance::light, s.theme = l.blood ? Skin::blood : Skin::standard; }, { l.dark, l.blood });
+    for (const Look & l : { Look{ "appearance", true, Skin::holy }, { "appearance-light", false, Skin::holy }, { "appearance-standard", true, Skin::standard }, { "appearance-blood", true, Skin::blood }, { "appearance-waveform", true, Skin::holy, true } }) {
+        Page p([&](Settings & s) { s.live_preview = !l.waves, s.appearance = l.dark ? Appearance::dark : Appearance::light, s.theme = l.skin; }, { l.dark, l.skin });
         CHECK(p.load());
         p.w.stage.advance(2);
         p.w.picture(l.name);

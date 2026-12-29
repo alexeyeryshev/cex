@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <ranges>
 #include <sys/socket.h>
 #include <thread>
 
@@ -75,6 +76,7 @@ TEST("typescript: spaces replace the types") {
              { "let x = <const T,>(a: T) => a", "let x =           (a   ) => a" },
              { "for (const [k, v] of Object.entries(o) as [string, number][]) {}", "for (const [k, v] of Object.entries(o)                      ) {}" },
              { "const x = a < b, y = c > d", "const x = a < b, y = c > d" },
+             { "const x = a < b, y = c > (d)", "const x = a < b, y = c > (d)" },
              { "let a = f<string>(b), c = f<string>`x`", "let a = f        (b), c = f        `x`" },
              { "declare module 'a'\nlet b = { c: 1 }", ";                 \nlet b = { c: 1 }" },
              { "declare global\n{ let a: 1 }\nlet b = 1", ";             \n            \nlet b = 1" },
@@ -92,6 +94,9 @@ TEST("typescript: errors have a position") {
         { "class A { constructor(private a: string) {} }", "SyntaxError: a.ts:1:23: TypeScript parameter properties are not supported" },
     };
     for (const auto & [source, error] : cases) CHECK_EQ(strip(source), error);
+    for (const std::string_view bad : { "export type { A } from 123", "export type * from 123" }) CHECK(strip(bad).ends_with(": expected module specifier string"));
+    CHECK_EQ(strip("export type *;\n"), "SyntaxError: a.ts:1:14: expected 'from' in export type *");
+    CHECK_EQ(strip("import a './b'"), "SyntaxError: a.ts:1:10: expected 'from' in import statement");
     CHECK(strip(std::string(100'000, '(')).contains("too many brackets"));
     CHECK(!strip("let a: " + std::string(100'000, '[')).empty());  // No deep recursion.
 }
@@ -108,6 +113,26 @@ export { x } from "./other"
     CHECK(js && js->code.contains("openUrl: go"));
     CHECK(to_javascript("a.ts", "export default { t: () => fetch('http://a.test') }")->fetch);
     CHECK(!to_javascript("a.ts", "/* fetch() */ const s = 'fetch()'")->fetch);
+}
+TEST("typescript: the types of another file leave no import, and the lines stay") {
+    constexpr std::string_view source = R"js(export type { Foo, Bar as Baz } from "./types";
+export type { Single } from './single'
+export type {
+  MultiA,
+  MultiB,
+} from
+  "./multi";
+export type * from "./all"
+export type * as ns from "./ns";
+export type { Local }
+export type Alias = string | number
+export { type OnlyType, keepVal } from "./mixed"
+const after = 1
+)js";
+    const auto js = to_javascript("a.ts", source);
+    CHECK(js && js->imports == std::vector<std::string>{ "./mixed" });
+    CHECK(js && js->code.contains("get keepVal() { return ") && !js->code.contains("OnlyType") && !js->code.contains("ns()") && !js->code.contains("Local"));
+    CHECK_EQ(join(split(strip(source), '\n') | std::views::transform([](auto line) { return trim(line); }), "|"), ";|;|;|||||;|;|;|;|;|const after = 1|");
 }
 TEST("typescript: a module gives all its names") {
     Scripts s(R"js(import { a, c, d, rest, x, y, tail, q, r, u, m, n, u1, u2, u3, asi, g, ag } from "./lib"
@@ -149,6 +174,15 @@ export const add = () => ++count
 
 // --- The config --------------------------------------------------------------------------------------------------------
 
+TEST("config: the folder") {
+    const auto cex = environment("CEX_CONFIG_DIR"), hex = environment("HEX_CONFIG_DIR");
+    const auto put = [](const char * name, std::string_view value) { value.empty() ? ::unsetenv(name) : ::setenv(name, std::string(value).c_str(), 1); };
+    const std::tuple<const char *, const char *, const char *> cases[] = { { " /a b ", "/c", "/a b" }, { "", "/c\n", "/c" }, { "  ", "/c", "/c" }, { "/a", "", "/a" } };
+    for (const auto & [ours, theirs, want] : cases) put("CEX_CONFIG_DIR", ours), put("HEX_CONFIG_DIR", theirs), CHECK_EQ(script_folder(), want);
+    put("CEX_CONFIG_DIR", ""), put("HEX_CONFIG_DIR", "");
+    CHECK(script_folder().ends_with("/.config/cex") || script_folder().ends_with("/.config/hex"));
+    put("CEX_CONFIG_DIR", cex), put("HEX_CONFIG_DIR", hex);
+}
 TEST("config: files, names, and errors") {
     const Scripts s("import { f } from './lib'\nimport d from \"./data.json\"\nexport default { f, d }", "hex.config.ts");
     const auto    folder = s.dir / "config";

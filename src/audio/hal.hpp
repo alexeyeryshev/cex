@@ -3,6 +3,7 @@
 #include "tape.hpp"
 
 #include <CoreAudio/CoreAudio.h>
+#include <IOKit/IOKitLib.h>
 
 namespace cex::hal {
 
@@ -36,6 +37,19 @@ class Watch : NoCopy {
     AudioObjectPropertyAddress       what_;
     std::shared_ptr<Fn<void()>>      changed_;
     AudioObjectPropertyListenerBlock block_;
+};
+
+// The lid of a MacBook. macOS still lists the built-in microphone while the lid is closed, but it records silence.
+bool lid_is_closed();
+class LidWatch : NoCopy {
+  public:
+    explicit LidWatch(Fn<void()> changed);  // On the main thread. Also for a change of the energy settings.
+    ~LidWatch();
+
+  private:
+    Fn<void()>            changed_;
+    IONotificationPortRef port_;
+    io_object_t           notification_ = IO_OBJECT_NULL;
 };
 
 // Runs the input of a device. Its audio thread writes the average of the channels into a tape.

@@ -30,7 +30,8 @@ void RecordingHud::show(Show what, uint32_t display) {
         const Screen on  = display && it != all.end() ? *it : screen_at(screen_pointer());
         frame_ = { std::round(on.frame.x + (on.frame.w - kWindow.w) / 2), on.frame.bottom() - 54 - kBar.h - kBar.y, kWindow.w, kWindow.h };
         window_ = std::make_unique<Window>(
-            WindowOptions{ .kind = WindowOptions::Kind::panel, .title = "Recording", .frame = frame_, .clear = true, .shadow = false, .takes_keys = false, .hidden_in_captures = true },
+            WindowOptions{ .kind = WindowOptions::Kind::panel, .title = "Recording", .frame = frame_, .clear = true, .shadow = false, .takes_keys = false, .above = kAboveMenus + 10,
+                           .hidden_in_captures = true },
             [this](Ui & ui) { draw(ui); });
     }
     window_->set_ignores_mouse(what == Show::processing);

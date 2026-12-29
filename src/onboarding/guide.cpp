@@ -10,7 +10,7 @@ void Guide::view(ui::Ui & ui) {
     }
     if (!flow_.active()) return;
 
-    const Look & c = look(ui.theme().dark);
+    const Look & c = look(ui.theme().dark, ui.theme().skin);
     ui.canvas().fill(ui.bounds(), c.page);
     // A small window shows the guide smaller.
     const float scale = std::min({ 1.f, ui.size().w / kPageSize.w, ui.size().h / kPageSize.h });
@@ -137,7 +137,7 @@ int button_row(Pen & p, Point middle, std::initializer_list<std::pair<std::strin
 }
 
 void Guide::heading(Pen & p, const Show & s, float y, std::string_view title, std::string_view lead, float lead_y) {
-    p.say({ s.middle(), y - .5f }, title, p.c.title, p.c.text, Align::center);
+    p.title({ s.middle(), y - .5f }, title, Align::center);
     p.say({ s.middle(), y + lead_y }, lead, type::lead, p.c.muted, Align::center);
 }
 

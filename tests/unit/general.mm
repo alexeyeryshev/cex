@@ -14,6 +14,9 @@ namespace {
 // The page with everything that it needs. The start is the state in the pictures of Hex 4.
 struct GeneralTest {
     std::set<Permission>              missing;
+    ControlList                       control;
+    std::optional<AppInfo>            hex;
+    std::vector<int>                  quits;
     std::vector<Permission>           asked;
     Speech::State                     speech        = Speech::State::ready;
     bool                              cleanup_ready = true, can_import = false;
@@ -25,6 +28,9 @@ struct GeneralTest {
     int                               updates = 0, setups = 0;
     std::shared_ptr<int>              watch = std::make_shared<int>();
     std::function<void(std::string)>  import;
+    std::string                       in_memory;  // The path of a model.
+    std::vector<std::string>          trashed;
+    bool                              no_trash = false;
 
     std::unique_ptr<Models> models;
     TestWindow              w;
@@ -47,7 +53,12 @@ struct GeneralTest {
             .granted             = [this](Permission p) { return !missing.contains(p); },
             .allow               = [this](Permission p) { asked.push_back(p); },
             .watch               = [this] { return watch; },
+            .control             = control,
+            .hex                 = [this] { return hex; },
+            .quit                = [this](int pid) { quits.push_back(pid), hex.reset(); },
             .speech              = [this] { return speech; },
+            .uses_model          = [this](const std::string & path) { return path == in_memory; },
+            .trash               = [this](const std::string & path) -> Result<> { return no_trash ? fail("no") : (trashed.push_back(path), remove_tree(path)); },
             .cleanup_ready       = [this] { return cleanup_ready; },
             .microphones         = [this] { return inputs; },
             .listen              = [this](std::function<void(float)> f) { return level = std::move(f), std::make_shared<int>(); },
@@ -106,6 +117,8 @@ TEST("record a shortcut on the General page") {
     t.w.keys.press(key::k, mod::left_ctrl | mod::left_opt);
     CHECK_EQ(t.s().hotkey.text(), "custom:auto:ctrl+opt+K");
     t.w.refresh();
+    t.w.stage.pointer(t.w.stage.find("Reset shortcut")->rect.center());  // The button is in the row. The window draws only the control with the pointer again.
+    CHECK_EQ(t.w.stage.ui().hovered(), t.w.stage.find("Reset shortcut")->id);
     CHECK(t.w.stage.press("Reset shortcut") && t.s().hotkey == Binding::dictation());
 
     t.w.stage.press("Dictation shortcut");
@@ -153,6 +166,54 @@ TEST("lists of the General page open one at a time") {
     CHECK(!stage.find("Thock") && !t.w.closed);
     stage.key(key::escape);
     CHECK(t.w.closed);
+}
+
+TEST("a model that nobody uses goes to the Trash after a question") {
+    GeneralTest                t(kTall);
+    Stage &                    stage = t.w.stage;
+    constexpr std::string_view kQwen = "Qwen3-ASR 1.7B", kCohere = "Cohere Transcribe 2.0", kAsk = "Delete 1 MB?";
+    const auto                 trash = [](std::string_view name) { return std::format("Move {} to Trash", name); };
+    const auto                 shows = [&](std::string_view label) { return stage.find(label) != nullptr; };
+    const auto                 click = [&](std::string_view label) { return shows(label) && (stage.click(stage.find(label)->rect.center()), true); };
+    const auto                 note  = [&] { return stage.find("Dictation shortcut")->value; };
+    const std::string          folder = t.w.dir / "models";
+    const auto                 open  = [&] { return click("Speech model") && (stage.advance(1), shows(kQwen)); };
+    CHECK(open());
+
+    // The selected model has no button, and also a model that the app has in memory.
+    CHECK(!shows(trash("Parakeet 0.6B")) && shows(trash(kQwen)) && shows(trash(kCohere)));
+    t.in_memory = folder + "/cohere-transcribe-2.0-Q8_0.gguf";
+    t.w.refresh();
+    CHECK(!shows(trash(kCohere)));
+    t.in_memory.clear();
+
+    // The first click asks. Then each click on another place keeps the file.
+    CHECK(click(trash(kQwen)) && shows(kAsk) && !shows(trash(kQwen)) && t.trashed.empty());
+    CHECK_EQ(stage.find("Speech model")->rect.right() - stage.find(kAsk)->rect.right(), size::row_pad);
+    CHECK(click(kQwen) && !shows(kAsk) && shows(kQwen) && t.models->selected()->name == "Parakeet 0.6B");
+    CHECK(click(trash(kQwen)) && click("Middle-click dictation") && !shows(kAsk) && shows(trash(kQwen)) && t.s().middle_mouse_dictation);
+    CHECK(click(trash(kQwen)) && (stage.click({ 700, 30 }), !shows(kAsk)));
+    CHECK(click(trash(kQwen)) && click(trash(kCohere)) && shows(kAsk) && shows(trash(kQwen)) && !shows(trash(kCohere)));
+    CHECK(click("Speech model") && (stage.advance(1), open()) && !shows(kAsk));
+    CHECK(click(trash(kQwen)) && (stage.key(key::escape), stage.advance(1), !shows(kQwen)) && !t.w.closed && open() && !shows(kAsk));
+    CHECK(click(trash(kQwen)) && (stage.pointer({ 700, 30 }), stage.key(key::down), shows(kAsk)) && click(kCohere) && t.models->selected()->name == kCohere);
+    CHECK((stage.advance(1), open()) && !shows(kAsk) && shows(trash("Parakeet 0.6B")) && t.trashed.empty());
+    // The app needs the model before the second click.
+    CHECK(click(trash(kQwen)));
+    t.in_memory = folder + "/Qwen3-ASR-1.7B-Q8_0.gguf";
+    t.w.refresh();
+    CHECK(!shows(kAsk));
+    t.in_memory.clear();
+    t.w.refresh();
+    CHECK(!shows(kAsk) && shows(trash(kQwen)));
+
+    // The second click.
+    t.no_trash = true;
+    CHECK(click(trash(kQwen)) && click(kAsk) && !shows(kAsk) && note() == "Could not move model to Trash" && shows(trash(kQwen)));
+    t.no_trash = false;
+    CHECK(click(trash(kQwen)) && click(kAsk) && note() == "Moved Qwen3-ASR 1.7B to Trash");
+    CHECK(t.trashed == std::vector{ folder + "/Qwen3-ASR-1.7B-Q8_0.gguf" } && t.models->installed().size() == 2);
+    CHECK(!shows(trash(kQwen)) && stage.find(kQwen)->value == "Download · 2.1 GB");  // The user can get it again.
 }
 
 TEST("the apps for the Return key") {
@@ -217,6 +278,32 @@ TEST("the shortcuts for paste and cancel") {
     CHECK(stage.press("Reset shortcut") && t.s().cancel_hotkey.escape && stage.find("Esc"));
 }
 
+TEST("extra shortcuts for the dictation") {
+    GeneralTest t({ .size = { 880, 3200 } });
+    Stage &     stage = t.w.stage;
+    const auto  extra = [&] { return *setting_text(t.s(), "extra_dictation_hotkeys"); };
+    const auto  count = [&](std::string_view label) { return std::ranges::count(stage.ui().nodes(), label, &AxNode::label); };
+    const auto  type  = [&](KeyCode k) { t.w.keys.press(k, mod::fn), t.w.refresh(); };
+    // The rows of the main shortcut come first.
+    const auto press = [&](std::string_view label, int skip) {
+        for (const AxNode & n : stage.ui().nodes())
+            if (n.label == label && skip-- == 0) return stage.send({ .kind = Event::Kind::activate, .target = n.id }), true;
+        return false;
+    };
+    CHECK(stage.press("Add") && t.w.editor.recording() == extra_slot(0) && stage.press("Cancel recording") && !t.w.editor.recording() && extra().empty());
+    CHECK(stage.press("Add") && !stage.find("Add"));
+    type(key::end);
+    CHECK(extra() == "custom:auto:End" && stage.find("End") && count("Remove shortcut") == 1);
+    CHECK(press("Shortcut mode: Tap", 1) && extra() == "custom:tap:End" && t.s().hotkey == Binding::dictation());
+    // The keys change, and the way to press them stays.
+    CHECK(stage.press("End") && t.w.editor.recording() == extra_slot(0));
+    type(key::home);
+    CHECK_EQ(extra(), "custom:tap:Home");
+    for (const KeyCode k : { key::end, key::page_up, key::page_down }) CHECK(stage.press("Add")), type(k);
+    CHECK(count("Remove shortcut") == 4 && !stage.find("Add"));
+    CHECK(press("Remove shortcut", 1) && extra() == "custom:tap:Home custom:auto:PageUp custom:auto:PageDown" && stage.find("Add"));
+}
+
 TEST("missing permissions, updates, and setup") {
     GeneralTest t(kTall, { "parakeet-unified-en-0.6b-Q8_0.gguf" }, [](GeneralTest & g, TestWindow &) { g.missing = { Permission::input_monitoring, Permission::microphone }; });
     Stage &     stage = t.w.stage;
@@ -225,6 +312,12 @@ TEST("missing permissions, updates, and setup") {
     t.missing.clear();
     t.w.refresh();
     CHECK(t.watch.use_count() == 1 && !stage.find("Open Settings"));
+
+    // The official app hears the same keys. The warning goes away with it.
+    t.hex = AppInfo{ "Hex", "anomaly.hex", 77 };
+    t.w.refresh();
+    CHECK(stage.press("Quit Hex") && t.quits == std::vector{ 77 });
+    CHECK(run_until([&] { return stage.advance(0.01), !stage.find("Quit Hex"); }));
 
     CHECK(!stage.find("Check"));
     t.update = { "Check for Updates…", "0.1.0 · Beta", "Check" };
@@ -259,8 +352,8 @@ TEST("the level of the microphone needs a new picture only after a change of the
 
 TEST("pictures of the General page") {
     const auto level = [](GeneralTest & t) { t.level(0.16f), t.w.stage.advance(1); };
-    for (const auto & [name, dark, blood] : { std::tuple("general", true, false), { "general-light", false, false }, { "general-blood", true, true } }) {
-        GeneralTest t({ dark, blood });
+    for (const auto & [name, dark, skin] : { std::tuple("general", true, Skin::holy), { "general-light", false, Skin::holy }, { "general-standard", true, Skin::standard }, { "general-blood", true, Skin::blood } }) {
+        GeneralTest t({ dark, skin });
         level(t);
         t.w.picture(name);
     }
@@ -273,17 +366,35 @@ TEST("pictures of the General page") {
     };
     const auto press = [](std::string_view label) { return [label](GeneralTest & t) { CHECK(t.w.stage.press(label)); }; };
     demo("general-model", press("Speech model"));
+    const auto ask = [](GeneralTest & t) {
+        CHECK(t.w.stage.press("Speech model"));
+        t.w.stage.advance(1);
+        CHECK(t.w.stage.press("Move Qwen3-ASR 1.7B to Trash"));
+    };
+    demo("general-model-trash", ask);
+    demo("general-model-trash-light", ask, { false });
+    demo("general-model-narrow", ask, { .size = { 660, 660 } });
     demo("general-mic", press("Microphone"));
     demo("general-recording", press("Dictation shortcut"));
     const GeneralTest::Before custom = [](GeneralTest &, TestWindow & w) { (void) w.settings.update([](Settings & s) { s.hotkey = { .ctrl = Side::any, .opt = Side::any, .key = key::k }; }); };
     demo("general-custom", [](GeneralTest &) {}, {}, custom);
-    demo("general-blood-custom", [](GeneralTest &) {}, { true, true }, custom);
+    demo("general-holy-custom", [](GeneralTest &) {}, { true, Skin::holy }, custom);
     demo("general-banner", [](GeneralTest &) {}, {}, [](GeneralTest & t, TestWindow &) { t.missing = { Permission::microphone, Permission::accessibility, Permission::input_monitoring }; });
+    demo("general-banner-plus", [](GeneralTest &) {}, { false, Skin::standard, { 660, 660 } }, [](GeneralTest & t, TestWindow &) {
+        t.missing = { Permission::accessibility };
+        t.control = { "System & App Protection Override", true };
+        t.hex     = AppInfo{ "Hex", "anomaly.hex", 77 };
+    });
+    demo("general-lid", press("Microphone"), {}, [](GeneralTest & t, TestWindow &) { t.inputs.lid_closed = t.inputs.devices[0].built_in = true; });
     demo("general-loading", [](GeneralTest & t) { t.speech = Speech::State::loading; });
+    demo("general-german", [](GeneralTest &) {}, {}, [](GeneralTest &, TestWindow & w) { (void) w.settings.update([&](Settings & s) { s.model_path = w.dir / "models/Qwen3-ASR-1.7B-Q8_0.gguf", s.model_lang = "de"; }); });
     demo("general-bottom", [](GeneralTest & t) { t.w.stage.key(key::end); }, {}, [](GeneralTest & t, TestWindow & w) {
         t.can_import = true;
         (void) w.settings.update([](Settings & s) { s.paste_last_hotkey.reset(); });
     });
+    const GeneralTest::Before extra = [](GeneralTest &, TestWindow & w) { (void) w.settings.update([](Settings & s) { s.extra_dictation_hotkeys = { *Binding::parse("custom:auto:End"), *Binding::parse("right-option-tap") }; }); };
+    demo("general-extra", [](GeneralTest & t) { t.w.stage.key(key::end); }, {}, extra);
+    demo("general-extra-light", [](GeneralTest & t) { t.w.stage.key(key::end), t.w.stage.press("Add"); }, { false }, extra);
     const auto keys = [](KeyCode key, std::string_view text) { return [=](GeneralTest & t) { t.w.stage.key(key, mod::left_cmd), t.w.stage.type(text); }; };
     for (const auto & [ending, dark] : { std::pair("", true), { "-light", false } }) {
         demo(std::format("general-find{}", ending), keys(key::k, ""), { dark });

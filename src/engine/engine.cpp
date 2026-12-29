@@ -1,7 +1,9 @@
 // libcexengine.dylib: transcribe.cpp with a faster mel front end, a faster decoder, and a faster start.
 #include "../asr/engine.hpp"
-
+#include "../asr/invented.hpp"
+#include "../asr/piece.hpp"
 #include "../audio/file.hpp"
+#include "../audio/pauses.hpp"
 #include "../base/clock.hpp"
 #include "../base/log.hpp"
 #include "../base/paths.hpp"
@@ -117,6 +119,7 @@ class Model final : public Recognizer {
         t.audio_ms   = static_cast<double>(pcm.size()) / 16;
         t.run_ms     = ms_since(start);
         if (options.word_times) read_words(t);
+        if (info_.architecture != "parakeet") remove_invented(t, info_.vocabulary == SpeechInfo::Vocabulary::offline ? options.vocabulary : std::span<const SpeechTerm>());
         return t;
     }
 
@@ -226,7 +229,7 @@ class Model final : public Recognizer {
         return std::string(text.full_text, text.full_text_bytes);
     }
     [[nodiscard]] static Transcript result(const transcribe_session * session, std::string text) {
-        Transcript t{ .text = std::move(text) };
+        Transcript t{ .text = std::move(text), .language = transcribe_detected_language(session) };
         transcribe_timings timings;
         transcribe_timings_init(&timings);
         if (transcribe_get_timings(session, &timings) == TRANSCRIBE_OK) t.encode_ms = timings.encode_ms, t.decode_ms = timings.decode_ms;
@@ -301,9 +304,13 @@ Result<Transcript> transcribe_file(const LoadOptions & options, const std::strin
     if (status) return engine_error("cannot load the model", status);
     if (pcm->empty()) return fail("the file contains no audio");
     Model::install_hooks();
-    auto t = model.run(*pcm, speech, {});
-    if (t) t->load_ms = load_ms;
-    return t;
+    Transcript all{ .audio_ms = static_cast<double>(pcm->size()) / 16, .load_ms = load_ms };
+    for (const auto part : split_audio(*pcm, piece_window(model.info()))) {
+        auto t = transcribe_piece(part, 0, speech, [&](std::span<const float> sound, const SpeechOptions & o) { return model.run(sound, o, {}); });
+        if (!t) return t;
+        append(all, std::move(*t), samples_to_ms(static_cast<size_t>(part.data() - pcm->data())));
+    }
+    return all;
 }
 
 }  // namespace

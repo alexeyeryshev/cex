@@ -3,7 +3,7 @@
 //     Updater updater(settings, { .idle = [&] { return !dictation.active(); }, .quit = [&] { process.quit(); } });
 //     const UpdateLabels l = labels(updater.state());     // For the menu and for the row "Updates" of the General page.
 //     updater.press();                                    // The user clicked one of the two.
-//     updater.work_ended();                               // A dictation or another job of the app ended.
+//     updater.work_ended();                               // A dictation or another job of the app ended. The end of small jobs needs no call.
 //     updater.finish();                                   // The last call before the process ends.
 //
 // The server is a setting of the build: the keys CexUpdateURL, CexUpdateTeam, and CexUpdateChannel in Info.plist. Without a
@@ -70,7 +70,7 @@ class Updater : NoCopy {
     int                           bucket_ = 0;
     bool                          due_ = false, manual_ = false, open_again_ = false;
     std::optional<release::Stage> stage_;
-    Timer                         timer_;
+    Timer                         timer_, look_;
     std::stop_source              stop_;
     Alive                         alive_;
 };

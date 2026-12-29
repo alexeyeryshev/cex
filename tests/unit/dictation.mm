@@ -8,6 +8,8 @@
 #include "paste_fakes.h"
 
 #include <cmath>
+#include <deque>
+#include <map>
 #include <mutex>
 #include <sys/stat.h>
 #include <thread>
@@ -17,7 +19,8 @@ namespace cex {
 // Plays a script such as "0 hold:record | 400 speech 200 | 500 stop:prepare | 660 tick:finish". The numbers are the time and
 // the length of the audio in milliseconds, and the word after the colon is the order that must come.
 struct MachineTest {
-    Machine m;
+    Machine          m;
+    std::deque<bool> loud{ false, false, false, false, false };  // The last tenth of a second, in steps of 20 ms.
 
     static Machine::Time at(int ms) { return Machine::Time(1h) + ms * 1ms; }
     int due() const { return m.deadline() ? static_cast<int>((*m.deadline() - at(0)) / 1ms) : -1; }
@@ -39,9 +42,11 @@ struct MachineTest {
             else if (event[0] == "tick") order = m.tick(now);
             else if (event[0] == "done") m.done();
             else {
-                const std::vector<float> pcm(ms_to_samples(*parse_number<int>(words[2])));
-                const bool               speech = event[0] == "speech", quiet = event[0] == "quiet";
-                order = m.hear({ .pcm = pcm, .peak = speech ? 0.3f : quiet ? 0.0005f : 0.01f, .speech = speech, .quiet = quiet }, now);
+                const int                ms = *parse_number<int>(words[2]);
+                const std::vector<float> pcm(ms_to_samples(ms));
+                const bool               speech = event[0] == "speech", noise = event[0] == "noise", soft = event[0] == "soft";
+                for (int i = 0; i < ms / 20; ++i) loud.pop_front(), loud.push_back(speech || noise || soft);
+                m.hear({ .pcm = pcm, .peak = speech ? 0.3f : noise ? 0.01f : 0.0001f, .speech = speech, .quiet = !speech && !noise, .silent = std::ranges::count(loud, true) < 3 }, now);
             }
             if (const auto want = kOrders.at(event.size() > 1 ? event[1] : ""); order != want) {
                 std::println("    {} gives order {}", trim(step), static_cast<int>(order));
@@ -60,6 +65,9 @@ TEST("machine: a hands-free dictation, an error, and a model that does not answe
     CHECK(t.play("2149 tick") && !t.m.error().empty() && t.play("2150 tick") && t.m.error().empty() && t.due() == -1);
     CHECK(t.play("5000 tap:record | 5200 speech 200 | 5300 stop:prepare | 5460 tick:finish") && t.due() == 35'920);
     CHECK(t.play("35919 tick | 35920 tick:fail") && t.m.error() == "Transcription timed out");
+    CHECK(t.play("35921 tap:record | 35922 speech 200 | 35923 stop:prepare | 36083 tick:finish"));
+    t.m.wait();  // The next step has a limit of its own.
+    CHECK(t.due() == -1 && t.play("99999 tick | 99999 done | 35990 error:fail") && t.m.error() == "Transcription failed" && t.due() == 37'390);
     CHECK(t.play("36000 cancel") && t.m.error().empty());  // Hides the error.
     CHECK(t.play("36000 error:fail | 36100 hold:record") && t.m.error().empty());
 }
@@ -79,18 +87,29 @@ TEST("machine: the length of the tail") {
     } constexpr kCases[] = {
         { "0 hold:record | 340 speech 100 | 400 stop:prepare", 560 },
         { "0 hold:record | 240 speech 100 | 500 quiet 260 | 500 stop:prepare", 550 },
-        { "0 hold:record | 285 speech 100 | 400 quiet 115 | 400 stop:prepare", 480 },
-        { "0 hold:record | 285 speech 100 | 400 quiet 60 | 400 stop:prepare", 500 },
+        { "0 hold:record | 285 speech 100 | 400 quiet 115 | 400 stop:prepare", 450 },
+        { "0 hold:record | 285 speech 100 | 400 quiet 60 | 400 stop:prepare", 460 },
         { "0 hold:record | 285 speech 100 | 400 quiet 40 | 400 stop:prepare", 560 },
-        { "0 hold:record | 285 speech 100 | 400 quiet 260 | 410 noise 20 | 420 stop:prepare", 580 },  // The noise can be a soft consonant.
+        // The word ends before or after the release. The tail ends after a short silence.
+        { "0 hold:record | 380 speech 100 | 400 quiet 20 | 400 stop:prepare | 420 quiet 20 | 440 quiet 20 | 460 quiet 20", 500 },
+        { "0 hold:record | 400 speech 100 | 400 stop:prepare | 440 speech 40 | 460 quiet 20 | 480 quiet 20 | 500 quiet 20 | 520 quiet 20", 560 },
+        { "0 hold:record | 285 speech 100 | 400 quiet 260 | 410 noise 20 | 420 stop:prepare", 470 },  // The key.
+        { "0 hold:record | 285 speech 100 | 400 quiet 260 | 480 noise 80 | 490 stop:prepare", 650 },  // The noise can be a soft consonant.
+        { "0 hold:record | 285 speech 100 | 400 quiet 260 | 410 speech 40 | 420 stop:prepare | 440 speech 20", 580 },  // A new word.
         { "0 hold:record | 285 quiet 200 | 400 stop:prepare", 560 },                                  // Nobody spoke before the pause.
         // The user still speaks.
         { "0 hold:record | 350 speech 100 | 420 stop:prepare | 520 speech 20 | 540 speech 20 | 560 speech 20", 660 },
-        { "0 hold:record | 350 speech 100 | 420 stop:prepare | 565 speech 40", 595 },
-        { "0 hold:record | 350 speech 100 | 420 stop:prepare | 575 speech 20 | 577 quiet:prepare 20 | 579 speech 20", 580 },
+        { "0 hold:record | 350 speech 100 | 420 stop:prepare | 440 quiet 20 | 565 speech 40", 590 },
+        { "0 hold:record | 350 speech 100 | 420 stop:prepare | 575 speech 20 | 577 quiet 20 | 579 speech 20", 675 },
         { "0 hold:record | 350 speech 100 | 420 stop:prepare | 800 speech 200", 840 },
-        { "0 hold:record | 240 speech 100 | 500 quiet 260 | 500 stop:prepare | 520 noise 20", 660 },
+        { "0 hold:record | 240 speech 100 | 500 quiet 260 | 500 stop:prepare | 520 noise 20", 550 },  // The key.
+        { "0 hold:record | 240 speech 100 | 500 quiet 260 | 500 stop:prepare | 520 noise 20 | 540 noise 20", 565 },
+        { "0 hold:record | 240 speech 100 | 500 quiet 260 | 500 stop:prepare | 520 noise 20 | 540 noise 20 | 560 noise 20", 660 },
         { "0 hold:record | 240 speech 100 | 500 quiet 260 | 500 stop:prepare | 520 quiet 20", 550 },
+        // A soft word after a pause. It is louder than the room, but the pause goes on for the other rules.
+        { "0 hold:record | 240 speech 100 | 500 quiet 260 | 620 soft 120 | 620 stop:prepare | 640 soft 20", 780 },
+        { "0 hold:record | 240 speech 100 | 500 quiet 260 | 560 soft 60 | 620 quiet 60 | 620 stop:prepare", 680 },
+        { "0 hold:record | 240 speech 100 | 500 quiet 260 | 540 soft 40 | 540 stop:prepare | 560 soft 20", 700 },
     };
     for (const auto & c : kCases) {
         MachineTest t;
@@ -114,7 +133,9 @@ namespace {
 struct Brain {
     std::mutex                 lock;
     std::string                words;
+    std::map<size_t, std::string> by_length;  // The words of each recording that has at least this many samples.
     std::optional<std::string> live;  // The next live text.
+    std::string                live_language;
     SpeechOptions              options;
     std::atomic<int>           runs = 0, slow_ms = 0, fails = 0;  // `fails`: the next runs that end with an error.
     std::atomic<bool>          broken = false;
@@ -141,9 +162,12 @@ struct FakeModel final : Recognizer {
         ++brain.runs;
         brain.options = options;
         if (brain.fails > 0) return --brain.fails, fail("the engine is broken");
-        return Transcript{ .text = brain.words, .run_ms = 5 };
+        return Transcript{ .text = brain.by_length.empty() ? brain.words : std::prev(brain.by_length.upper_bound(pcm.size()))->second, .run_ms = 5 };
     }
-    Result<>                           begin(const SpeechOptions &) override { return {}; }
+    Result<>                           begin(const SpeechOptions & o) override {
+        const std::lock_guard g(brain.lock);
+        return brain.live_language = o.language, Result<>();
+    }
     Result<std::optional<std::string>> feed(std::span<const float>, std::stop_token) override {
         const std::lock_guard g(brain.lock);
         return std::exchange(brain.live, {});
@@ -241,6 +265,7 @@ struct DictationTest {
     Screen                             screen{ [this](auto, auto) { return std::this_thread::sleep_for(slow_app), std::make_unique<FakeElement>(*focus); } };
     uint64_t                           activity = 0;
     Access                             access   = Access::granted;
+    bool                               away     = false;
     std::optional<Dictation>           dictation;
     std::string                        log;  // The phases, the cues, and the outcomes.
     DictationResult                    result;
@@ -248,14 +273,14 @@ struct DictationTest {
     std::vector<Subscription>          connections;
 
     explicit DictationTest(std::initializer_list<const char *> files = { kMain }) {
-        brain.set(""), brain.live.reset(), brain.runs = 0, brain.slow_ms = 0, brain.fails = 0, brain.broken = false;
+        brain.set(""), brain.by_length.clear(), brain.live.reset(), brain.runs = 0, brain.slow_ms = 0, brain.fails = 0, brain.broken = false;
         clipboard::copy("old");
         CHECK(make_folders(dir / "models") && make_folders(dir / "recordings"));
         for (const auto * file : files) CHECK(write_file(dir / std::format("models/{}", file), std::string(1'000'000, '\0')));
         models.refresh();
         keeper.start();
         dictation.emplace(Dictation::Parts{ settings, history, microphone, speech, cleanup, keeper, sounds, other_audio, host, paster, screen, [this] { return activity; },
-                                            [this] { return access; }, [this] { note("ask"); } });
+                                            [this] { return access; }, [this] { note("ask"); }, [this] { return away; } });
         connections.push_back(dictation->changed.connect([this, before = std::string("idle")](const DictationStatus & s) mutable {
             const auto phase = std::array{ "idle", "listening", "transcribing", "error:" }[std::to_underlying(s.phase)] + s.message;
             if (std::exchange(before, phase) != phase) note(phase);
@@ -346,11 +371,20 @@ TEST("dictation: only a touch of the key, and a silent microphone") {
     t.dictation->start(false, now - 100ms);
     t.dictation->stop(now);
     CHECK_EQ(t.take_log(), "listening idle nothing");
-    t.press();
+    t.sound(20ms, 0);
+    t.dictation->start(false, now - 1s);
     t.sound(400ms, 0);
     t.release();
     CHECK(t.ends());
     CHECK_EQ(t.take_log(), "listening (start) transcribing (cancel) idle nothing");
+    // The user spoke before the press, for example in a call. That is not a dictation yet.
+    t.speak(300ms);
+    t.dictation->start(false, Clock::now());
+    CHECK(!t.dictation->take().heard);
+    t.speak(100ms);
+    CHECK(t.dictation->take().heard);
+    t.dictation->cancel();
+    t.take_log();
     // Sound, but no words.
     t.press();
     t.sound(400ms, 0.004);
@@ -439,6 +473,178 @@ TEST("dictation: a second press in the tail continues the recording") {
     CHECK(t.entries()[0].audio_ms >= 1200);
 }
 
+TEST("dictation: the user speaks again before the text is there") {
+    DictationTest t;
+    const auto    say = [&](std::string_view words) {  // The model needs 300 ms.
+        brain.set(words), brain.slow_ms = 300;
+        t.press();
+        t.speak();
+        t.release();
+        CHECK(run_until([&] { return t.dictation->take().finishing(); }));
+    };
+    t.focus->texts["AXValue"] = u"Dear Anna,";
+    t.focus->at               = 10;
+    say("the first part");
+    t.press();
+    CHECK(t.dictation->take().listening() && t.dictation->busy() && t.host.got.empty());
+    t.speak();
+    CHECK(run_until([&] { return !t.host.got.empty(); }));  // The text comes during the next recording, and that one goes on.
+    CHECK(t.dictation->take().listening() && t.result.text == " the first part");
+    CHECK_EQ(t.take_log(), "listening (start) transcribing (stop) listening (start) text");
+    brain.set("Second part.");
+    t.release();
+    CHECK(t.ends());
+    wait(20ms);
+    CHECK_EQ(t.host.got, " the first part Second part.");
+    CHECK_EQ(t.take_log(), "transcribing (stop) (done) idle text");
+    CHECK(t.entries().size() == 2 && t.entries()[0].text == " Second part.");
+    CHECK(run_until([&] { return !t.dictation->busy(); }));
+    CHECK_EQ(t.clipboard.text(), "old");
+
+    // The next recording is only a touch, or the user cancels it. The text before it still comes.
+    t.host.got.clear(), ++t.activity, t.take_log();
+    say("one");
+    t.dictation->start(false, Clock::now() - 100ms);
+    t.release();
+    CHECK(t.dictation->take().finishing() && t.dictation->status().phase == DictationStatus::Phase::transcribing);
+    t.press();
+    t.speak();
+    t.dictation->cancel();
+    CHECK(t.dictation->take().finishing());
+    CHECK(t.ends());
+    wait(20ms);
+    CHECK_EQ(t.host.got, " one");
+    CHECK_EQ(t.take_log(), "listening (start) transcribing (stop) listening transcribing nothing listening (start) (cancel) transcribing cancelled (done) idle text");
+
+    // Three recordings, and the second one is slow after the model. The order stays.
+    t.host.got.clear(), ++t.activity;
+    t.set([](Settings & s) { s.dictation_transform = "slow"; });
+    int runs = 0;
+    t.dictation->run_script = [&](std::string, std::string text, const TextTarget &) -> Task<std::string> {
+        if (++runs == 2) co_await sleep(900ms);
+        co_return text;
+    };
+    brain.by_length = { { 0, "a." }, { ms_to_samples(2'500), "b." }, { ms_to_samples(3'500), "c." } };
+    for (const int seconds : { 1, 3, 4 }) {
+        t.press();
+        for (int i = 0; i < 2 * seconds; ++i) t.speak(500ms);
+        t.release();
+        CHECK(run_until([&] { return t.dictation->take().finishing(); }));
+    }
+    CHECK(run_until([&] { return !t.dictation->busy(); }, 5));
+    CHECK_EQ(t.host.got, " a. B. C.");
+}
+TEST("dictation: the next recording has nothing of the one before it") {
+    DictationTest t;
+    const auto    before_the_key = [&] {  // How many samples a recording has at its start.
+        const size_t before = t.samples;
+        t.dictation->start(false, Clock::now());
+        return t.samples - before;
+    };
+    t.silence(300ms);
+    CHECK(before_the_key() > ms_to_samples(200));
+    t.release();  // Only a touch of the key. The user can speak already.
+    CHECK(before_the_key() > ms_to_samples(200));
+    t.dictation->cancel();
+    // The text came at once, and the user presses the key again.
+    CHECK_EQ(t.dictate("one"), "One");
+    CHECK(before_the_key() < ms_to_samples(30));
+    t.dictation->cancel();
+
+    // The recording has two parts, and the model is slow. The text of the first part comes after the next press.
+    const auto say = [&] {
+        t.take_log(), t.host.got.clear(), ++t.activity;
+        brain.set("old words"), brain.slow_ms = 250;
+        t.press();
+        CHECK(run_until([&] { return t.microphone.open(); }));
+        for (int i = 0; i < 13; ++i) t.sound(1000ms, 0.3);
+        t.silence(900ms), t.speak();
+        t.release();
+        CHECK(run_until([&] { return t.dictation->take().finishing(); }));
+    };
+    say();
+    t.press(true);
+    bool mixed = false;
+    CHECK(run_until([&] {
+        mixed |= t.dictation->status().live_text.contains("old");
+        return !t.host.got.empty();
+    }));
+    CHECK(!mixed && t.dictation->take().listening() && t.host.got.starts_with("Old words"));
+    t.dictation->cancel();
+
+    // The next press fails at once.
+    t.set([](Settings & s) { s.keep_mic_open = false; });
+    CHECK(run_until([&] { return !t.microphone.open(); }));
+    say();
+    CHECK(run_until([&] { return !t.microphone.open(); }));
+    t.access = Access::denied;
+    t.dictation->start(false, Clock::now());
+    CHECK_EQ(t.dictation->status().message, "Microphone denied");
+    CHECK(run_until([&] { return !t.host.got.empty(); }));
+}
+TEST("dictation: the order after an error in the middle") {
+    DictationTest t;
+    t.host.delay = 150ms;  // The app reads the clipboard late, and the two texts are ready at the same time.
+    t.set([](Settings & s) { s.dictation_transform = "slow"; });
+    Later<bool> go;
+    int         runs = 0;
+    t.dictation->run_script = [&](std::string, std::string text, const TextTarget &) -> Task<std::string> {
+        if (++runs == 1) co_await go;
+        co_return text;
+    };
+    const auto say = [&](std::string_view words) {
+        brain.set(words);
+        t.press();
+        t.speak();
+        t.release();
+        CHECK(run_until([&] { return t.dictation->take().finishing(); }));
+    };
+    say("first.");
+    CHECK(run_until([&] { return runs == 1; }));
+    brain.slow_ms = 200, brain.fails = 2;
+    say("second.");
+    t.press();
+    t.speak();
+    CHECK(run_until([&] { return t.result.outcome == DictationResult::Outcome::failed; }));
+    brain.set("third."), brain.slow_ms = 0;
+    t.release();
+    CHECK(!t.ends(0.5) && t.host.got.empty());
+    go.set(true);
+    CHECK(run_until([&] { return !t.dictation->busy(); }, 3));
+    CHECK_EQ(t.host.got, "First. Third.");
+}
+TEST("dictation: an error while the user speaks again") {
+    DictationTest t;
+    t.set([](Settings & s) { s.save_audio = true; });
+    brain.set("lost"), brain.slow_ms = 200, brain.fails = 2;  // Each piece has a second chance.
+    t.press();
+    t.speak();
+    t.release();
+    CHECK(run_until([&] { return t.dictation->take().finishing(); }));
+    t.press();
+    t.speak();
+    CHECK(run_until([&] { return t.result.outcome == DictationResult::Outcome::failed; }));
+    CHECK(t.dictation->take().listening() && t.dictation->status().message == "Last dictation failed");
+    CHECK(t.entries().size() == 1 && !t.entries()[0].audio.empty());  // "Transcribe again" can make the text from it.
+    brain.set("still here"), brain.slow_ms = 0;
+    t.release();
+    CHECK(t.ends());
+    wait(20ms);
+    CHECK_EQ(t.host.got, "Still here");
+
+    // The words are a command that fails.
+    brain.set("scratch that"), brain.slow_ms = 200;
+    t.press();
+    t.speak();
+    t.release();
+    CHECK(run_until([&] { return t.dictation->take().finishing(); }));
+    t.host.trusted = false;
+    t.press();
+    t.speak();
+    CHECK(run_until([&] { return t.dictation->status().message == "Undo failed"; }));
+    CHECK(t.dictation->take().listening());
+}
+
 TEST("dictation: cancel") {
     DictationTest t;
     t.set([](Settings & s) { s.keep_cancelled_words = true; });
@@ -477,6 +683,31 @@ TEST("dictation: cancel") {
     wait(100ms);
     CHECK(!t.dictation->take().active() && t.dictation->status().app.empty());
 }
+TEST("dictation: a long recording asks before the key for cancel discards it") {
+    DictationTest t;
+    t.dictation->asks_after = 1100ms;  // A press of the test is one second old.
+    brain.set("many words");
+    t.press();
+    CHECK(!t.dictation->take().asks);
+    t.speak();
+    wait(150ms);
+    CHECK(t.dictation->take().asks);
+    t.dictation->ask_to_cancel();
+    CHECK(!t.dictation->take().asks && t.dictation->take().listening());
+    t.speak();
+    CHECK_EQ(t.dictation->status().message, "Press again to discard this dictation");
+    t.release();
+    CHECK(t.dictation->status().message.empty() && t.ends());
+    CHECK_EQ(t.result.text, "Many words");
+    t.take_log();
+
+    t.press(true);
+    t.speak();
+    wait(150ms);
+    t.dictation->ask_to_cancel();
+    t.dictation->cancel();
+    CHECK(t.take_log().ends_with("cancelled") && t.dictation->status().message.empty() && t.entries().size() == 1);
+}
 TEST("dictation: an app that answers after the recording") {
     DictationTest t;
     t.set([](Settings & s) { s.toggle_stop_immediately = true; });
@@ -504,7 +735,7 @@ TEST("dictation: errors") {
     CHECK(run_until([&] { return t.dictation->status().phase == DictationStatus::Phase::idle; }, 2));
     CHECK_EQ(t.take_log(), "idle");
     t.host.trusted = false;
-    CHECK_EQ(dictate(), "listening (start) transcribing (stop) (error) error:Copied (enable Accessibility) text");
+    CHECK_EQ(dictate(), "listening (start) transcribing (stop) (error) error:Copied (allow Cex in Privacy & Security) text");
     CHECK_EQ(clipboard::text(), "Words");
     t.dictation->cancel();
     CHECK_EQ(t.take_log(), "idle");
@@ -604,19 +835,37 @@ TEST("dictation: commands and hooks") {
     t.dictation->run_script     = [&](std::string script, std::string text, const TextTarget & place) -> Task<std::string> {
         scripts += std::format("{}({}) in {}", script, text, place.bundle_id);
         co_await sleep(10ms);
-        co_return text + "!";
+        co_return text + " now";
     };
     t.host.got.clear();
     CHECK(run_until([&] { return !t.paster.busy(); }));
-    CHECK_EQ(t.dictate("say paste clipboard"), "Say \"old\"!");
+    CHECK_EQ(t.dictate("say paste clipboard"), "Say \"old\" now");
     CHECK_EQ(scripts, "shout shout(Say paste clipboard) in com.apple.Notes");
-    CHECK_EQ(t.entries()[0].text, "Say paste clipboard");
+    CHECK_EQ(t.entries()[0].text, "Say paste clipboard now");  // The text of the script, but not the clipboard.
 
     // The next dictation continues the sentence, but not after a key of the user.
     t.set([](Settings & s) { s.dictation_transform = "none"; });
     t.host.got.clear();
     CHECK_EQ(t.dictate("and more", true), " and more");
     CHECK_EQ(t.dictate("and more"), " and moreAnd more");
+
+    // A script can throw the text away.
+    t.set([](Settings & s) { s.dictation_transform = "nothing"; });
+    t.dictation->run_script = [](std::string, std::string, const TextTarget &) -> Task<std::string> { co_return ""; };
+    const auto before = t.entries().size();
+    t.host.got.clear(), t.take_log();
+    CHECK_EQ(t.dictate("and more"), "");
+    CHECK_EQ(t.take_log(), "listening (start) transcribing (stop) (cancel) idle nothing");
+    CHECK_EQ(t.entries().size(), before);
+
+    // The start sound waits after ⌥ alone, because that can be the start of another shortcut. A shortcut with a key is clear.
+    for (const bool only : { true, false }) {
+        t.dictation->only_modifiers = [=] { return only; };
+        t.take_log();
+        t.dictation->start(false, Clock::now());
+        CHECK_EQ(run_until([&] { return t.log.contains("(start)"); }, 0.2), !only);
+        t.dictation->cancel();
+    }
 }
 
 TEST("dictation: the user changes the app") {
@@ -638,6 +887,17 @@ TEST("dictation: the user changes the app") {
     t.set([](Settings & s) { s.return_to_app = true; });
     CHECK_EQ(dictate([&] { t.host.select("com.example.other"); }), "com.apple.Notes");
     CHECK(t.host.app.bundle_id == "com.apple.Notes" && t.host.got == "Hello");
+    // The text waits until its app is in front. A touch of the key in this time is another dictation.
+    dictate([&] { t.host.select("com.example.other"), t.host.got.clear(); });
+    t.host.got.clear(), ++t.activity;
+    t.press();
+    t.speak();
+    t.host.select("com.example.other");
+    t.release();
+    CHECK(t.ends() && t.host.got.empty());
+    t.dictation->start(false, Clock::now());
+    t.dictation->cancel();
+    CHECK(run_until([&] { return t.host.got == "Hello"; }, 0.5));
 
     // A click on a text field moves the caret. A click on something else is not for the dictation.
     int elsewhere = 0;
@@ -796,6 +1056,7 @@ TEST("models: the live words of a second model, and an idle app") {
     t.set([](Settings & s) { s.dictation_modes.push_back({ .id = "notes", .name = "Notes", .apps = { "Notes" }, .language = "fr" }); });
     CHECK_EQ(t.dictate("final"), "Final");
     CHECK(brain.options.language == "fr" && t.keeper.options().language.empty() && t.dictation->status().live_text.empty());
+    CHECK(brain.live_language == "en" && t.keeper.draft_language("fr") == "en");  // The second model has its own names for the languages.
 
     t.set([](Settings & s) { s.hud_visible = false; });
     CHECK(!t.keeper.live(false) && second->state() == Speech::State::empty);

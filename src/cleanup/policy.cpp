@@ -26,11 +26,12 @@ bool has_only_numbers(std::string_view text) {
 
 }  // namespace
 
-bool wants_cleanup(const Settings & settings, const Mode & mode, std::string_view model_file, std::string_view text) {
-    if (!settings.cleanup_enabled || !mode.clean || mode.style == Style::verbatim || trim(text).empty()) return false;
-    const auto language = lower_ascii(trim(mode.language.empty() ? settings.model_lang : mode.language));
-    const bool english  = language.empty() || language == "auto" ? only_english(model_file) : language.substr(0, language.find_first_of("-_")) == "en";
-    return english && !has_only_numbers(text);
+bool wants_cleanup(const Settings & settings, const Mode & mode, std::string_view model_file, std::string_view heard, std::string_view text) {
+    if (!settings.cleanup_enabled || !mode.clean || mode.style == Style::verbatim || trim(text).empty() || has_only_numbers(text)) return false;
+    if (only_english(model_file)) return true;
+    const std::string      asked    = speech_language(model_file, mode.language.empty() ? settings.model_lang : mode.language);
+    const std::string_view language = asked.empty() ? heard : asked;
+    return language.empty() ? is_english(text) : starts_ascii(language, "en");  // Also "en-US".
 }
 
 }  // namespace cex

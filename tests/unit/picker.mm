@@ -443,15 +443,14 @@ TEST("a copy keeps the picker open") {
 }
 TEST("a short press pastes the newest item") {
     Desk d;
-    d.picker.paste_latest();
-    CHECK(!run_until([&] { return !d.pasted.empty(); }, 0.05));
+    CHECK(!d.picker.paste_latest() && !run_until([&] { return !d.pasted.empty(); }, 0.05));
     const int64_t     now    = now_ms();
     const std::string folder = d.dir / "a.hexannotation";
     CHECK(make_folders(folder) && write_file(folder + "/contact-sheet.png", "PNG") && write_file(folder + "/summary.md", "Summary"));
     d.captures = { PickItem::annotation(folder, "Move the button", "", 0, now - 20 * kSecond) };
     d.dictate(now - 30 * kSecond, "Older");
     d.dictate(now - kSecond, "  ");
-    d.picker.paste_latest();
+    CHECK(d.picker.paste_latest());
     CHECK_EQ(d.next(), "file contact-sheet.png");
     CHECK_EQ(d.next(), "text Summary");
     d.dictate(now - 10 * kSecond, "Newer");

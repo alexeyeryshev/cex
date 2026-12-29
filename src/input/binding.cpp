@@ -17,16 +17,13 @@ constexpr auto kKeys = std::to_array<std::pair<KeyCode, std::string_view>>({
     { 33, "[" },     { 34, "I" },      { 35, "P" },      { 36, "Return" }, { 37, "L" },     { 38, "J" },    { 39, "'" },     { 40, "K" },
     { 41, ";" },     { 42, "\\" },     { 43, "," },      { 44, "/" },      { 45, "N" },     { 46, "M" },    { 47, "." },     { 48, "Tab" },
     { 49, "Space" }, { 50, "`" },      { 96, "F5" },     { 97, "F6" },     { 98, "F7" },    { 99, "F3" },   { 100, "F8" },   { 101, "F9" },
-    { 103, "F11" },  { 105, "F13" },   { 107, "F14" },   { 109, "F10" },   { 111, "F12" },  { 113, "F15" }, { 118, "F4" },   { 120, "F2" },
-    { 122, "F1" },   { 123, "Left" },  { 124, "Right" }, { 125, "Down" },  { 126, "Up" },   { 176, "Mic" },
+    { 103, "F11" },  { 105, "F13" },   { 107, "F14" },   { 109, "F10" },   { 111, "F12" },  { 113, "F15" }, { 115, "Home" }, { 116, "PageUp" },
+    { 118, "F4" },   { 119, "End" },   { 120, "F2" },    { 121, "PageDown" }, { 122, "F1" }, { 123, "Left" }, { 124, "Right" }, { 125, "Down" },
+    { 126, "Up" },   { 176, "Mic" },
 });
 
-constexpr bool is_function_key(KeyCode k) {
-    constexpr KeyCode keys[] = { 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90 };
-    return std::ranges::contains(keys, k);
-}
 // Keys whose events always carry the fn flag.
-constexpr bool implies_fn(KeyCode k) { return is_function_key(k) || k == key::microphone || (k >= 114 && k <= 117) || k == 119 || k == 121 || (k >= 123 && k <= 126); }
+bool implies_fn(KeyCode k) { return works_alone(k) || k == 114 || k == key::forward_delete || (k >= key::left && k <= key::up); }
 
 struct Group {
     Side Binding::*  side;
@@ -130,7 +127,10 @@ std::optional<KeyCode> key_from_name(std::string_view name) {
     return n ? std::optional<KeyCode>(*n) : std::nullopt;
 }
 std::string key_label(KeyCode code) { return code == key::backspace ? "⌫" : code == key::escape ? "Esc" : key_name(code); }
-bool        works_alone(KeyCode code) { return is_function_key(code) || code == key::microphone; }
+bool        works_alone(KeyCode code) {
+    constexpr KeyCode keys[] = { 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90, key::microphone, key::home, key::end, key::page_up, key::page_down };
+    return std::ranges::contains(keys, code);
+}
 
 Mods without_implied_fn(Mods held, std::optional<KeyCode> key) { return key && implies_fn(*key) ? held & ~mod::fn : held; }
 
@@ -205,9 +205,17 @@ bool Binding::matches(Mods held) const {
     if (!fn) held = without_implied_fn(held, key);
     return !(held & ~mods()) && still_down(held);
 }
-bool Binding::completes(const KeyEvent & e) const {
+bool Binding::has(const KeyEvent & e) const {
     using enum KeyEvent::Kind;
-    return (key ? e.kind == down && !e.repeat && e.key == *key : e.kind == modifiers) && matches(e.mods);
+    return (key ? e.kind == down && e.key == *key : e.kind == modifiers) && matches(e.mods);
+}
+bool Binding::completes(const KeyEvent & e) const { return !e.repeat && has(e); }
+bool Binding::conflicts(const Binding & b) const {
+    const Mods own = mods(), other = b.mods();
+    return key == b.key && fn == b.fn && std::ranges::all_of(kGroups, [&](const Group & g) {
+               const Mods sides = g.left | g.right;
+               return own & other & sides || !((own | other) & sides);
+           });
 }
 
 const Side * Binding::single_side() const {

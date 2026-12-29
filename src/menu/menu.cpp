@@ -84,9 +84,9 @@ std::string status_line(const MenuState & s) {
     const auto        selected = std::ranges::find(s.models, true, &MenuState::Choice::selected);
     const std::string model    = selected == s.models.end() ? "" : selected->name;
     const bool        failed   = s.model == MenuState::Model::failed;
-    if (s.activity.meeting) return "Recording meeting · " + clock(*s.activity.meeting);
+    if (s.activity.meeting) return std::format("Recording meeting · {}{}{}", clock(*s.activity.meeting), s.activity.warning.empty() ? "" : " · ", s.activity.warning);
     if (s.paused) return "Shortcuts paused · " + (failed || model.empty() ? "No speech model" : model);
-    if (s.secure_input) return "Secure Input active · Hotkeys paused by macOS";
+    if (s.secure_input) return "Secure Input active · Escape and F keys paused";
     if (model.empty()) return s.models.empty() ? "No speech model installed" : "No speech model selected";
     if (failed) return "Model unavailable";
     if (s.model == MenuState::Model::loading) return std::format("Warming {}…", model);
@@ -110,6 +110,8 @@ std::vector<MenuItem> menu_items(SettingsStore & settings, const MenuState & s, 
     }
     text(status_line(s));
     if (s.activity.meeting) add({ .title = "Stop Meeting Recording", .symbol = "stop.circle", .action = a.stop_meeting });
+    else if (settings->meetings_enabled && !s.activity.busy_meeting) add({ .title = "Record Meeting", .symbol = "record.circle", .action = a.record_meeting });
+    if (settings->meetings_enabled || s.activity.busy_meeting) add({ .title = "Copy Last Meeting Transcript", .symbol = "text.bubble", .action = a.copy_meeting });
     const bool listens = s.activity.dictation == Activity::Dictation::listening;
     add({ .title = listens ? "Stop Dictation" : std::format("Start Dictation ({})", settings->hotkey.label()), .symbol = "waveform", .action = a.toggle_dictation });
     add({ .title = "Transcribe Audio File…", .symbol = "waveform.circle", .action = a.transcribe_file });
@@ -199,7 +201,7 @@ StatusLook status_look(const Settings & s, const Activity & a) {
         }
         return a.movie ? movie : meeting ? recording : a.call && !a.busy_meeting ? call : idle;
     };
-    return { .icon = icon(), .title = time ? " " + clock(*time) : "", .visible = !s.hide_menu_bar_icon || a.busy_meeting || a.movie };
+    return { .icon = icon(), .title = time ? " " + clock(*time) : "", .visible = !s.hide_menu_bar_icon || a.busy_meeting || a.movie, .grail = s.app_icon == AppIcon::grail };
 }
 
 }  // namespace cex

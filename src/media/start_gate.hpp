@@ -10,6 +10,8 @@
 #include "../base/clock.hpp"
 #include "media.hpp"
 
+#include <algorithm>
+
 namespace cex {
 
 class StartGate {
@@ -25,7 +27,8 @@ class StartGate {
 
     void hear(float rms, bool speech, size_t samples, Clock::time_point now) {
         if (now < start_ + 60ms) return;  // The microphone hears the key.
-        speech_samples_ = speech && rms > 1.8f * room_ ? speech_samples_ + samples : 0;
+        // A key of a shortcut is louder than a quiet room, but it is not a voice.
+        speech_samples_ = speech && rms > std::max(1.8f * room_, 0.007f) ? speech_samples_ + samples : 0;
         speaks_ |= speech_samples_ >= 640;  // 40 ms. A click is shorter.
     }
     // Each is true one time.

@@ -23,14 +23,14 @@ Look Look::of(const Settings & s, bool words) {
 
 void Indicator::clear() {
     words_.clear(), controls.reset(), message_.clear();
-    caption_ = 0;
+    caption_ = saying_ = 0;
 }
 
 bool Indicator::step(float dt, const Now & now, Point center, bool message_above) {
     if (now.mode != Mode::hidden) {
         if (scope_.state().mode == Mode::hidden) clear(), rim_.launch();
         shows_words_ = look.words && now.mode != Mode::error;
-        if (now.mode == Mode::error) message_ = one_line(now.message, 48);
+        if (!now.message.empty()) message_ = one_line(now.message, 48);
     }
     scope_.preset = look.motion, scope_.height = look.height;
     const bool  moves = scope_.step(dt, now.mode, now.level, !shows_words_);
@@ -42,8 +42,9 @@ bool Indicator::step(float dt, const Now & now, Point center, bool message_above
     else if (now.mode == Mode::listening && words_.shows()) words_.fold(words_.width(look.max_width));
     // The words of a pill that leaves stay as they are. Only a pill that leaves a light behind takes them away before.
     if (now.mode != Mode::hidden || pose_.afterglow > 0.004f) {
-        const bool shows = now.mode != Mode::hidden && (shows_words_ ? !words_.empty() : !message_.empty() && now.mode == Mode::error);
-        caption_         = chase(caption_, shows, 0.040f, 0.055f, dt);
+        const bool shows = now.mode != Mode::hidden;
+        caption_         = chase(caption_, shows && shows_words_ && !words_.empty(), 0.040f, 0.055f, dt);
+        saying_          = chase(saying_, shows && !now.message.empty(), 0.040f, 0.055f, dt);
     }
     words_.step(dt);
 
@@ -70,21 +71,23 @@ void Indicator::draw(Sketch & s, bool on_glass) const {
         s.rim(pill(), look.rim, rim_.glow(body_.size(), scope_.state()), controls.glow());
         words_.draw(s, controls.open() ? controls.lane(body_) : body_, caption_, controls.wing() / Controls::kWing);
         controls.draw(s);
+        draw_message(s);
         s.alpha = before;
         return;
     }
     draw_waveform(s, scope_, pose, center_, { .scope = look.scope, .extra = 2 * controls.wing(), .on_glass = on_glass });
     if (on_glass) s.edge(pill(), rim_.voice());
     if (controls.open()) s.buttons(pill(), controls.glow()), controls.draw(s);
-    if (caption_ > 0.01f && !message_.empty()) draw_message(s);
+    draw_message(s);
 }
 
 void Indicator::draw_message(Sketch & s) const {
+    if (saying_ <= 0.01f || message_.empty()) return;
     constexpr ui::Font kFont{ .size = ui::size::sub };
     const float        error = scope_.state().error, width = std::clamp(48 + ui::text_width(message_, kFont), 68.f, 2 * center_.x - 24);
-    const float        away  = look.height / 2 + 24 - 5 * (1 - caption_);
+    const float        away  = (shows_words_ ? Words::kHeight : look.height) / 2 + 24 - 5 * (1 - saying_);
     const Rect         r     = Rect{ center_.x, center_.y + (message_above_ ? -away : away), 0, 0 }.centered({ width, 28 });
-    const float        before = std::exchange(s.alpha, s.alpha * caption_);
+    const float        before = std::exchange(s.alpha, s.alpha * saying_);
     s.pill(r, kSmoke, { .ink = mix(ink(0x282828), ink(0xff7060, 0.42f), error), .width = 0.75f }, { .blur = 10, .dy = 3, .alpha = 0.34f });
     s.text(r.inset(14, 0), message_, kFont, mix(kLabel, kCoralCore, error), ui::Align::center);
     s.alpha = before;

@@ -1,5 +1,7 @@
 #include "meetings.hpp"
 
+#include "../base/files.hpp"
+
 #include <algorithm>
 
 namespace cex {
@@ -68,7 +70,8 @@ void Meetings::halt() {
     inputs_ = {};
     paused_ = muted_ = working_ = false;
     stop_.request_stop();
-    if (const auto r = std::exchange(recording_, nullptr)) queue_.run_and_wait([&] { r->interrupt(now_ms()); });
+    for (auto * const slot : { &recording_, &old_ })
+        if (const auto r = std::exchange(*slot, nullptr)) queue_.run_and_wait([&] { r->interrupt(now_ms()); });
     current_.reset();
     lines_.clear();
 }
@@ -87,6 +90,12 @@ void Meetings::hear(MeetingTrack t, const AudioBlock & b) {
     input.samples += std::ssize(b.pcm);
     if (!silenced(t)) input.pcm.append_range(b.pcm);
     input.level = silenced(t) ? 0 : std::max(t == MeetingTrack::microphone ? b.peak : b.rms, input.level * 0.82f);
+    if (!input.heard && std::ranges::any_of(b.pcm, [](float v) { return v != 0; })) {
+        input.heard = true;
+        on_main([this, alive = alive_.weak()] {
+            if (!alive.expired()) changed();
+        });
+    }
 
     // After a break, many blocks arrive at once. The write comes after the last one of them.
     if ((input.samples >= kSampleRate || input.written == started_) && !std::exchange(writing_, true))
@@ -96,7 +105,7 @@ void Meetings::hear(MeetingTrack t, const AudioBlock & b) {
             write();
             wake();
         });
-    level(std::max(inputs_[0].level, inputs_[1].level));
+    level(of(MeetingTrack::microphone).level, of(MeetingTrack::system).level);
 }
 
 void Meetings::lose(MeetingTrack t, const std::string & reason) {
@@ -153,27 +162,34 @@ void Meetings::look(const CallLook & look) {
 // --- The words -----------------------------------------------------------------------------------------------
 
 void Meetings::wake() {
-    if (!recording_) return;
+    if (!recording_ && !old_ && unfinished_.empty()) return;
     more_ = true;
     if (!std::exchange(working_, true)) launch(work());
 }
 
 // Takes the parts to the speech model, one after the other. After the end of the sound, it publishes the meeting.
 Task<> Meetings::work() {
-    const auto alive     = alive_.weak();
-    const auto recording = recording_;
-    const auto gone      = [&] { return alive.expired() || recording_ != recording; };  // Test this after each wait and each signal.
+    const auto alive = alive_.weak();
     while (std::exchange(more_, false) && !dictating_) {
+        while (!recording_ && !old_ && !unfinished_.empty()) {
+            auto next = MeetingRecording::resume(std::move(unfinished_.back()));
+            unfinished_.pop_back();
+            if (next) old_ = std::make_shared<MeetingRecording>(std::move(*next));
+            refresh();
+        }
+        const bool live      = recording_ != nullptr;  // Until this function ends it.
+        const auto recording = live ? recording_ : old_;
+        if (!recording) break;
         co_await on(queue_);
         const auto part  = recording->next();
         const bool ready = !part && recording->ended();
         Meeting    now   = recording->meeting();
         co_await main_thread();
-        if (gone()) co_return;
-        if (now != *current_ && now.status >= current_->status) {  // `stop` can be faster than this copy.
+        if (alive.expired()) co_return;  // Test this after each wait and each signal.
+        if (live && now != *current_ && now.status >= current_->status) {  // `stop` can be faster than this copy.
             current_ = std::move(now);
             changed();
-            if (gone()) co_return;
+            if (alive.expired()) co_return;
         }
         if (ready) {
             const auto files = library();
@@ -181,15 +197,16 @@ Task<> Meetings::work() {
             co_await on(queue_);
             const Meeting m = recording->publish(files, names);
             co_await main_thread();
-            if (gone()) co_return;
-            recording_.reset();
-            current_.reset();
-            lines_.clear();
-            working_ = false;
+            if (alive.expired()) co_return;
+            more_ = true;  // Perhaps an old meeting waits.
+            (live ? recording_ : old_).reset();
+            if (live) current_.reset(), lines_.clear();
             changed();
+            if (alive.expired()) co_return;
             refresh();
-            if (m.status == MeetingStatus::complete) saved(m);
-            co_return;
+            if (live && m.status == MeetingStatus::complete) saved(m);
+            if (alive.expired()) co_return;
+            continue;
         }
         if (!part) continue;
         if (dictating_) break;
@@ -198,26 +215,42 @@ Task<> Meetings::work() {
         const auto begun = Clock::now();
         const auto limit = Timer::once(kPartLimit, [stop = stop_]() mutable { stop.request_stop(); });
         auto       text  = co_await host_.transcribe(part->pcm, stop_.get_token());
-        if (gone()) co_return;
+        if (alive.expired()) co_return;
         more_ = true;
         if (!text && stop_.stop_requested()) {
             if (Clock::now() - begun < kPartLimit) continue;  // A dictation goes first. The part still waits.
             text = fail("Meeting transcription timed out");
         }
+        const bool     no_model = !text && text.error() == kNoSpeechModel;
         const Settings settings = *settings_;
         co_await on(queue_);
-        if (!text && text.error() == kNoSpeechModel) recording->drop_parts(text.error().message);
+        if (no_model && !live) recording->interrupt(now_ms());  // The next start of the app tries again.
+        else if (no_model) recording->drop_parts(text.error().message);
         else recording->done(text, settings);
         now        = recording->meeting();
-        auto lines = recording->lines();
+        auto lines = live ? recording->lines() : std::vector<MeetingLine>();
         co_await main_thread();
-        if (gone()) co_return;
+        if (alive.expired()) co_return;
+        if (no_model && !live) old_.reset(), unfinished_.clear(), refresh();
+        if (!live) continue;
         if (now.status >= current_->status) current_ = std::move(now);
         lines_ = std::move(lines);
         changed();
-        if (gone()) co_return;
+        if (alive.expired()) co_return;
     }
     working_ = false;
+}
+
+void   Meetings::recover() { launch(find_unfinished()); }
+Task<> Meetings::find_unfinished() {
+    const auto alive = alive_.weak();
+    const auto files = library();
+    co_await background();
+    const auto all = files.list();
+    co_await main_thread();
+    if (alive.expired()) co_return;
+    unfinished_ = unfinished_meetings(all, settings_->meetings_retention, now_ms());
+    wake();
 }
 
 // --- The library --------------------------------------------------------------------------------------------
@@ -232,8 +265,9 @@ Task<> Meetings::read_list() {
     auto all = files.list();
     co_await main_thread();
     if (alive.expired() || request != last_list_) co_return;
+    // A Markdown file in a folder that the user selected belongs to the user, so it stays.
     for (const Meeting & old : expired_meetings(all, settings_->meetings_retention, now_ms()))
-        if (files.remove(old, host_.trash)) std::erase_if(all, [&](const Meeting & m) { return m.folder == old.folder; });
+        if (files.remove(old, host_.trash, folder_of(old.export_path) == standard_exports())) std::erase_if(all, [&](const Meeting & m) { return m.folder == old.folder; });
     list_ = std::move(all);
     index_.reset();
     changed();

@@ -112,17 +112,56 @@ TEST("history") {
     CHECK_EQ(text(history, { "yes", "--json" }), "0 [{\"id\":2,\"created_ms\":6,\"app\":\"Mail\",\"text\":\"say \\\"yes\\\"\"}]\n");
     CHECK_EQ(text(history, { "nothing", "--json" }), "0 []\n");
 
+    CHECK_EQ(text(history, { "--delete", "+1" }), "2 error: invalid --delete '+1' (expected positive integer)\n");
     CHECK_EQ(text(history, { "--limit", "0" }), "2 error: invalid --limit '0' (expected positive integer)\n");
     CHECK_EQ(text(history, { "two", "words" }), "2 error: unknown argument 'words' (try --help)\n");
     CHECK_EQ(text(history, { "--delete", "-1" }), "2 error: invalid --delete '-1' (expected positive integer)\n");
     CHECK_EQ(text(history, { "--delete", "9" }), "1 error: transcript #9 not found\n");
-    CHECK_EQ(text(history, { "--delete", "1" }), "0 deleted #1\n");
+    CHECK_EQ(text(history, { "--delete", " 1 " }), "0 deleted #1\n");
     CHECK_EQ(text(remove_dictation, { "3" }), "0 deleted #3\n");
     CHECK_EQ(text(remove_dictation, {}), "2 error: flag --delete requires an argument\n");
     CHECK_EQ(store.open()->totals().entries, 1u);
 
     CHECK(write_file(store.path(), "This is not a history."));
     CHECK(text(history, {}).starts_with("1 error: "));
+}
+TEST("filters of the history") {
+    constexpr int64_t kMinute = 60'000, kHour = 60 * kMinute, kDay = 24 * kHour;
+    const Home        home;
+    const int64_t     now = now_ms();
+    HistoryStore      store(data_path("history.cexlog"), data_path("recordings"));
+    CHECK(store.add({ .created_ms = now - 10 * kDay, .text = "one alpha", .app = "com.apple.Notes", .raw = "um one alpha" }));
+    CHECK(store.add({ .created_ms = now - 2 * kDay, .text = "two alpha", .app = "com.apple.mail" }));
+    CHECK(store.add({ .created_ms = now - 3 * kHour, .text = "three beta", .app = "com.tinyspeck.slackmacgap", .raw = "three beta" }));
+    CHECK(store.add({ .created_ms = now - 5 * kMinute, .text = "four gamma", .app = "Notes" }));
+    const auto ids = [](Words words) {
+        words.push_back("--json");
+        const auto  r    = text(history, words);
+        const auto  list = json::parse(std::string_view(r).substr(2));
+        std::string out;
+        if (CHECK(r.starts_with("0 ") && list && list->array()))
+            for (const auto & e : *list->array()) std::format_to(std::back_inserter(out), "{} ", e.num("id"));
+        return out;
+    };
+    const std::string later = std::to_string(now - kHour);
+    const std::pair<Words, const char *> cases[] = {
+        { {}, "4 3 2 1 " },
+        { { "--since", "3d" }, "4 3 2 " },
+        { { "--until", "3d" }, "1 " },
+        { { "--since", " 72 h ", "--until", later }, "3 2 " },
+        { { "--since", "1h", "--until", "2h" }, "" },
+        { { "--app", "notes" }, "4 1 " },
+        { { "--app", "com.apple.MAIL" }, "2 " },
+        { { "--app", "apple" }, "" },  // Not a part in the middle.
+        { { "alpha", "--oldest-first" }, "1 2 " },
+        { { "--oldest-first", "--limit", "2" }, "1 2 " },
+        { { "--limit", " 2 " }, "4 3 " },
+        { { "--app", "notes", "--limit", "1", "--since", "30d" }, "4 " },
+    };
+    for (const auto & [words, want] : cases) CHECK_EQ(ids(words), want);
+    CHECK_EQ(text(history, { "--since", "soon" }), "2 error: invalid --since 'soon' (expected a time such as 3d, 90m, yesterday, or 2026-12-28)\n");
+    CHECK(text(history, { "one", "--raw" }).ends_with("| one alpha\n      raw: um one alpha\n") && !text(history, { "three", "--raw" }).contains("raw:") && !text(history, { "one" }).contains("raw:"));
+    CHECK(text(history, { "one", "--raw", "--json" }).ends_with(R"("text":"one alpha","raw_text":"um one alpha"}])" "\n") && text(history, { "two", "--raw", "--json" }).ends_with(R"("raw_text":"two alpha"}])" "\n"));
 }
 TEST("setting") {
     const Home home;
@@ -133,6 +172,11 @@ TEST("setting") {
     CHECK(text(setting, { "haptics", "maybe" }).starts_with("1 error: "));
     CHECK(text(setting, { "nothing", "1" }).starts_with("1 error: "));
     CHECK_EQ(text(setting, { "haptics", "1", "2" }), "2 error: unknown argument '2' (try --help)\n");
+    CHECK_EQ(text(setting, { "onboarding_done", "yes" }), "0 onboarding_done=1\n");  // The names of Hex 4.
+    CHECK_EQ(text(setting, { "scope_style", "silk" }), "0 scope_style=silk-braid\n");
+    CHECK_EQ(text(setting, { "extra_dictation_hotkeys", "fn custom:auto:Key119" }), "0 extra_dictation_hotkeys=fn custom:auto:End\n");
+    CHECK_EQ(text(setting, { "extra_dictation_hotkeys", "right-option" }), "1 error: right-option conflicts with Primary shortcut\n");
+    CHECK_EQ(text(setting, { "extra_dictation_hotkeys", "" }), "0 extra_dictation_hotkeys=\n");
     const auto all = text(setting, {});
     CHECK(all.contains("haptics=0\n") && all.contains("\nhistory_retention=forever\n"));
 }
@@ -166,8 +210,8 @@ TEST("requests to the app") {
     commands.on("fail", []() -> Reply { return fail("no reason"); });
     commands.on("shader-status", [](std::string words) { return Reply("HUD status=" + words); });
     commands.on("sleep", []() -> Task<Reply> { return [] -> Task<Reply> { co_return co_await sleep(3s), "late"; }(); });
-    const auto server = ControlServer::open(path, commands);
-    CHECK(server.has_value());
+    auto server = ControlServer::open(path);
+    if (CHECK(server.has_value())) server->serve(commands);
     CHECK_EQ(ask({ "say", "err", "on the side" }), "0 err on the side\n");
     CHECK_EQ(ask({ "--socket", path, "fail" }), "1 error: no reason\n");
     CHECK_EQ(ask({ "nothing" }), "1 error: unknown command (fail|reload|say|screenshot|shader-status|sleep)\n");

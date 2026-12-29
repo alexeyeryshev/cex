@@ -7,13 +7,18 @@ downloads the engine.
 These files in `resources` come from Hex:
 
 - the sounds in `sounds`; the three files in the `classic` folder have another format than the original files: 48 kHz and one channel
-- the pictures of the app icon in `icons`, and the picture of a person in the first-run guide, `icons/onboarding/jay.png`
+- the pictures of the app icon in `icons`, but not `icons/grail.png`, and the picture of a person in the first-run guide,
+  `icons/onboarding/jay.png`
+
+`bench/poster/icon.cpp` made `icons/grail.png` and `AppIcon.icns`, and `src/ui/glyph.cpp` draws the grail in the menu bar. The
+hexagon of light in both follows the logo of Hex.
 
 The shaders in `resources/hud.metal` follow the shaders of the HUD of Hex. The test data in `tests/data/release` comes from
 the update protocol of Hex.
 
 `resources/Inter.ttf` is a part of the font Inter, with the letters that the first-run guide needs and another name. Its
-license is in `resources/Inter-LICENSE.txt`.
+license is in `resources/Inter-LICENSE.txt`. `resources/Cinzel.ttf` is a part of the font Cinzel: the Latin letters in one
+weight, for the titles of the Holy theme. Its license is in `resources/Cinzel-LICENSE.txt`.
 
 | Project | Copyright | License |
 |---|---|---|
@@ -23,6 +28,7 @@ license is in `resources/Inter-LICENSE.txt`.
 | [miniz](https://github.com/richgel999/miniz), in transcribe.cpp | 2013-2014 RAD Game Tools and Valve Software, 2010-2014 Rich Geldreich and Tenacious Software LLC | MIT |
 | [Silero VAD](https://github.com/snakers4/silero-vad), in transcribe.cpp | 2020-present Silero Team | MIT |
 | [Inter](https://github.com/rsms/inter) | 2016 The Inter Project Authors | SIL Open Font License 1.1 |
+| [Cinzel](https://github.com/NDISCOVER/Cinzel) | 2020 The Cinzel Project Authors | SIL Open Font License 1.1 |
 
 ## Models
 

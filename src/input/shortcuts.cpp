@@ -23,7 +23,7 @@ KeySource::Access Shortcuts::start() {
     return access;
 }
 void Shortcuts::configure(const Config & config) {
-    if (std::exchange(config_, config) != config) reset_matcher();
+    if (std::exchange(config_, config) != config) reset_matchers();
     update();
 }
 Subscription Shortcuts::add(Shortcut shortcut) {
@@ -33,11 +33,12 @@ Subscription Shortcuts::add(Shortcut shortcut) {
     update();
     return Subscription(std::move(s));
 }
-void Shortcuts::reset_matcher() { matcher_ = Matcher(config_.dictation, { .cancels = config_.cancel.escape, .any_phase = config_.cancel_any_phase }); }
+void Shortcuts::reset_matchers() { matchers_.set(config_.dictation, { .cancels = config_.cancel.escape, .any_phase = config_.cancel_any_phase }); }
 
 // Tells the event tap which keys matter now.
 void Shortcuts::update() {
     const Take take = dictation_.take();
+    if (!take.active()) matchers_.end();
     KeyFilter  f{ .all = down_.has_value() || recorder_.active() || state_ == State::resuming };
     const bool on = state_ == State::on && !recorder_.active();
     for (const auto & weak : shortcuts_)
@@ -46,10 +47,10 @@ void Shortcuts::update() {
     // Without this, the microphone key opens the dictation of macOS in the middle of the recording.
     if (recorder_.active()) f.shortcuts.push_back({ .key = key::microphone });
     if (on) {
-        f.all |= take.active() || take.return_waits || matcher_.held();
-        f.shortcuts.push_back(config_.dictation);
+        f.all |= take.active() || take.return_waits || matchers_.held();
+        f.shortcuts.append_range(config_.dictation);
         if (take.active() && config_.cancel.custom) f.shortcuts.push_back(*config_.cancel.custom);
-        f.escape_from   = take.return_waits ? Clock::time_point() : matcher_.escape_from(take);
+        f.escape_from   = take.return_waits ? Clock::time_point() : matchers_.owner().escape_from(take);
         f.caps_lock     = config_.caps_lock;
         f.middle_button = config_.middle_button;
     }
@@ -74,21 +75,23 @@ void Shortcuts::handle(const KeyEvent & e) {
     if (!on) return;
 
     const Take take = dictation_.take();
-    if (take.active() && config_.cancel.custom && config_.cancel.custom->completes(e)) return matcher_.interrupt(e.mods), dictation_.cancel();
+    if (take.active() && config_.cancel.custom && config_.cancel.custom->completes(e)) return take.asks ? dictation_.ask_to_cancel() : (matchers_.interrupt(e.mods), dictation_.cancel());
     if (find(e, false)) return;
     if (e.kind == pointer_click && (take.listening() || take.phase == Take::Phase::tail)) return on_click(e);
-    run(matcher_.step(e, take), e);
+    run(matchers_.step(e, take), e);
 }
 
 void Shortcuts::run(Action action, const KeyEvent & e) {
-    const Binding & keys = matcher_.binding();
+    const Binding & keys = dictation_keys();
     switch (action) {
         case Action::none: return;
         case Action::stop: return dictation_.stop(e.time);
         case Action::cancel: return dictation_.cancel();
+        case Action::ask: return dictation_.ask_to_cancel();
+        case Action::keep: return dictation_.keep_recording();
         case Action::start:
         case Action::start_hands_free:
-            if (keys.only_option() && option_in_use && option_in_use()) return matcher_.interrupt(e.mods);
+            if (keys.only_option() && option_in_use && option_in_use()) return matchers_.interrupt(e.mods);
             dictation_.start(action == Action::start_hands_free, e.time);
             // Some apps move the focus to their menu after a press of ⌥ alone.
             if (keys.only_option() && keys.holds()) source_.break_chord(e.mods);
@@ -100,12 +103,11 @@ void Shortcuts::run(Action action, const KeyEvent & e) {
 // A dictation comes first. But a hold that began with ⌥ gives way when it becomes ⌥⇧V.
 bool Shortcuts::may_start(Mods held) const {
     const Take      take = dictation_.take();
-    const Binding & keys = matcher_.binding();
+    const Binding & keys = dictation_keys();
     if (!take.active()) return true;
-    const bool finishing = take.phase == Take::Phase::finishing;
-    if (!finishing && matcher_.holding(take)) return true;
+    if (!take.finishing() && matchers_.owner().holding(take)) return true;
     // The ⇧ came so late that it stopped the recording.
-    return !take.listening() && !take.hands_free && !keys.key && keys.holds() && keys.still_down(held) && !(finishing && take.heard);
+    return !take.listening() && !take.hands_free && !keys.key && keys.holds() && keys.still_down(held) && !(take.finishing() && take.heard);
 }
 
 bool Shortcuts::find(const KeyEvent & e, bool only_in_use) {
@@ -123,10 +125,10 @@ bool Shortcuts::find(const KeyEvent & e, bool only_in_use) {
 void Shortcuts::press(std::shared_ptr<Shortcut> s, const Binding & keys, const KeyEvent & e) {
     const Take take = dictation_.take();
     // The dictation ends if the shortcut needs it to, or if both begin with the same modifiers.
-    const bool shares = keys.mods() & matcher_.binding().mods();
-    const bool ends   = s->during_dictation ? shares && take.phase != Take::Phase::finishing && matcher_.holding(take) : may_start(e.mods);
-    if (shares || (ends && !s->during_dictation)) matcher_.interrupt(e.mods);
-    if (ends && take.active()) dictation_.cancel();
+    const bool shares = keys.mods() & dictation_keys().mods();
+    const bool ends   = s->during_dictation ? shares && !take.finishing() && matchers_.owner().holding(take) : may_start(e.mods);
+    matchers_.interrupt(e.mods, ends && !s->during_dictation ? std::nullopt : std::optional(keys.mods()));
+    if (ends && take.active()) take.resumed ? dictation_.stop(e.time) : dictation_.cancel();
 
     down_ = Down{ s, keys, e.time, {} };
     if (s->tapped || s->held)
@@ -161,20 +163,20 @@ bool Shortcuts::follow(const KeyEvent & e) {
 // A click can select the text field for the dictation. Only a click on something else means another shortcut, such as a ⌥-click.
 void Shortcuts::on_click(const KeyEvent & e) {
     const Take take   = dictation_.take();
-    auto       probe  = matcher_;
+    auto       probe  = matchers_.owner();
     const bool cancels = !take.heard && probe.step(e, take) == Action::cancel;
     if (!cancels) return dictation_.clicked({});
-    dictation_.clicked([this, e, press = matcher_.pressed_at(), w = alive_.weak()] {
-        if (w.expired() || matcher_.pressed_at() != press || dictation_.take().heard) return;
-        run(matcher_.step(e, dictation_.take()), e);
+    dictation_.clicked([this, e, press = matchers_.owner().pressed_at(), w = alive_.weak()] {
+        if (w.expired() || matchers_.owner().pressed_at() != press || dictation_.take().heard) return;
+        run(matchers_.step(e, dictation_.take()), e);
         update();
     });
 }
 
 bool Shortcuts::toggle(Clock::time_point t) {
     const Take take = dictation_.take();
-    if (!take.active()) return dictation_.start(true, t), true;
-    if (take.phase == Take::Phase::finishing || !take.hands_free || matcher_.held()) return false;
+    if (!take.active() || take.finishing()) return dictation_.start(true, t), true;
+    if (!take.hands_free || matchers_.held()) return false;
     return dictation_.stop(t), true;
 }
 
@@ -212,7 +214,7 @@ void Shortcuts::wait_for_release() {
     resume_ = Timer::once(kAllKeysUp, [this] {
         if (!source_.all_keys_up()) return;  // The release of the key calls this function again.
         state_ = State::on;
-        reset_matcher();
+        reset_matchers();
         update();
         changed();
     });
@@ -229,7 +231,7 @@ void Shortcuts::record(Press press, Fn<void(ShortcutRecorder::Done)> done) {
 }
 void Shortcuts::stop_recording() {
     recorder_.cancel();
-    reset_matcher();
+    reset_matchers();
     update();
     changed();
 }
@@ -237,8 +239,8 @@ void Shortcuts::step_recorder(const KeyEvent & e) {
     const Mods before = recorder_.held();
     const auto done   = recorder_.step(e);
     if (done) {
-        reset_matcher();
-        matcher_.interrupt(e.mods);
+        reset_matchers();
+        matchers_.interrupt(e.mods);
         if (const auto f = std::exchange(recorded_, {})) f(*done);
     }
     if (done || recorder_.held() != before) changed();

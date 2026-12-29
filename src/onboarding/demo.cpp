@@ -113,10 +113,10 @@ void Guide::demo(Pen & p, const Show & s, const Pill & pill) {
     const auto act = [&](bool talks, const Pose & pose) {
         const auto             group = p.pose(pose, { s.middle(), y + 32 });
         const std::string_view title = talks ? "With Cex" : "Without Cex", mode = talks ? "Voice-first mode" : "Keyboard mode";
-        const Color            ink = talks ? ui::kWhite : c.muted;
+        const Color            ink = talks ? c.on_accent : c.muted;
         const float            title_w = width(title, c.title), chip_w = 40 + width(mode, type::stamp), x = s.middle() - (title_w + 12 + chip_w) / 2;
         const Rect             chip{ x + title_w + 12, y + 4, chip_w, 24 };
-        p.say({ x, y - .5f }, title, c.title, c.text);
+        p.title({ x, y - .5f }, title);
         p.box(chip, 12, talks ? c.accent : c.raised, c.line);
         p.icon(talks ? Icon::microphone : Icon::keyboard, { chip.x + 10, chip.y + 5 }, 14, ink);
         p.say({ chip.x + 30, chip.y + 4 }, mode, type::stamp, ink);

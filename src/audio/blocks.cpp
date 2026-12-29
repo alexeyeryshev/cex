@@ -7,6 +7,7 @@
 #include <cmath>
 #include <numbers>
 #include <numeric>
+#include <ranges>
 
 namespace cex {
 namespace {
@@ -65,35 +66,26 @@ std::vector<float> Resampler::add(std::span<const float> in) {
     return out;
 }
 
-namespace {
-// Moves `value` to `to`. After `span` samples the distance is about one third.
-void follow(float & value, float to, size_t samples, float span) {
-    const auto n = static_cast<float>(samples);
-    value += (to - value) * n / (span + n);
-}
-constexpr float kRoomSpan = 2'560, kLoudestRoom = 0.012f;
-}  // namespace
-
-void VoiceGate::learn(float rms, size_t samples) { follow(room_, std::clamp(rms, 0.f, kLoudestRoom), samples, kRoomSpan); }
-VoiceGate::Flags VoiceGate::add(float rms, size_t samples) {
-    if (rms < 1e-6f) return {};  // Digital silence is not a room.
-    Flags f;
-    f.speech = rms > std::max({ 2.4f * room_, 0.007f, voice_ > 0.015f ? 0.2f * voice_ : 0.f });
-    f.quiet  = !f.speech && rms <= std::max(1.55f * room_, 0.0045f);
-    if (f.speech) follow(voice_, rms, samples, rms > voice_ ? 800 : 6'400);
-    else if (f.quiet) learn(rms, samples);
-    return f;
+VoiceGate::Flags VoiceGate::add(std::span<const float> pcm) {
+    const float level = loudness_of(pcm);
+    loudness_.add(level, pcm.size());
+    if (loudness_.empty()) return {};
+    std::ranges::copy(last_ | std::views::drop(1), last_.begin());
+    last_.back()     = level;
+    const float room = loudness_.room(), voice = loudness_.voice();
+    const bool  speech = level > std::max(room + 13, voice - 15);
+    return { .speech = speech, .quiet = !speech && level <= std::max(room + kAudible, voice - 28), .silent = middle_of(last_) <= room + kSoft };
 }
 
 void BlockMaker::add(std::span<const float> samples, const Fn<void(const AudioBlock &)> & block) {
     const auto   pcm   = resampler_.add(samples);
-    const size_t parts = (pcm.size() + kBlock - 1) / kBlock;
+    const size_t parts = pcm.empty() ? 0 : std::max<size_t>(1, pcm.size() / kBlock);
     for (size_t i = 0; i < parts; ++i) {
         const auto part = [&](std::span<const float> all) { return all.subspan(all.size() * i / parts, all.size() * (i + 1) / parts - all.size() * i / parts); };
         const auto now  = part(pcm);
         const auto [peak, rms]     = level_of(now);
-        const auto [speech, quiet] = gate_.add(rms, now.size());
-        block({ .pcm = now, .peak = peak, .rms = rms, .speech = speech, .quiet = quiet, .original = part(samples), .original_rate = rate_ });
+        const auto [speech, quiet, silent] = gate_.add(now);
+        block({ .pcm = now, .peak = peak, .rms = rms, .speech = speech, .quiet = quiet, .silent = silent, .original = part(samples), .original_rate = rate_ });
     }
 }
 

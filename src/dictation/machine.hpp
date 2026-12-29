@@ -4,8 +4,8 @@
 //
 //     idle ── start ──▶ listening ── stop ──▶ tail ── tick ──▶ finishing ── done ──▶ idle
 //
-// People release the key before the last word ends, so the recording has a tail. The tail is short if the user was quiet
-// before the release, and it grows while the user still speaks.
+// People release the key before the last word ends, so the recording has a tail. It ends after a short silence, and it grows
+// while the user still speaks.
 #pragma once
 #include "../audio/microphone.hpp"
 #include "../input/matcher.hpp"
@@ -19,7 +19,7 @@ class Machine {
     enum class Order : uint8_t {
         none,
         record,   // Start a recording.
-        prepare,  // The recording is probably complete: transcribe the audio until now. This can come again.
+        prepare,  // The recording is probably complete: transcribe the audio until now.
         finish,   // The recording is complete: transcribe it, and then call `done` or `fail`.
         drop,     // Throw the recording away.
         fail,     // Throw it away and show `error()`.
@@ -31,10 +31,10 @@ class Machine {
     [[nodiscard]] Order cancel();
     [[nodiscard]] Order fail(std::string message, Time now);
     [[nodiscard]] Order tick(Time now);  // Call it at the time `deadline()`.
-    [[nodiscard]] Order hear(const AudioBlock & block, Time now);
+    void                hear(const AudioBlock & block, Time now);
     void                keep_recording();  // Hands-free from now on.
     void                done() { *this = {}; }
-    void                wait_until(Time t) { due_ = std::max(due_, t); }  // A step after the model has a time limit of its own.
+    void                wait() { due_ = Time::max(); }  // The next step has a time limit of its own.
 
     [[nodiscard]] std::optional<Time>      deadline() const;
     [[nodiscard]] const Take &             take() const { return take_; }
@@ -45,11 +45,13 @@ class Machine {
 
   private:
     Order finish(Time now);
+    void  end_after_silence(Time now);
 
     Take                     take_;
     std::string              error_;
     Time                     started_{}, released_{}, due_{};  // `due_`: the end of the tail, of our patience, or of the error.
-    std::chrono::nanoseconds pause_{}, speech_{};              // `speech_`: how long the user speaks without a pause in the tail.
+    std::chrono::nanoseconds pause_{}, sound_{}, speech_{};    // How long the user is quiet, how long it is not quiet, and how long the user speaks.
+    std::chrono::nanoseconds silence_{};                       // How long there is not even a soft sound, after the first word.
     float                    peak_ = 0;
 };
 

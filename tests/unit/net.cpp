@@ -112,6 +112,11 @@ struct Files {
         const auto r = wait_for(commands.run(std::move(request)));
         return r ? *r : "err " + r.error().message;
     }
+    Result<ControlServer> serve(const std::string & path) {
+        auto server = ControlServer::open(path);
+        if (server) server->serve(commands);
+        return server;
+    }
 };
 
 }  // namespace
@@ -174,7 +179,7 @@ TEST("the control socket answers one line") {
     f.commands.on("say", [](std::string words) { return Reply(words); });
     f.commands.on("bad", [] { return Reply(fail("invalid id")); });
     f.commands.on("long", [] { return Reply(std::string(3'000'000, 'x')); });
-    const auto server = ControlServer::open(path, f.commands);
+    const auto server = f.serve(path);
     CHECK(server.has_value());
     struct stat st{};
     CHECK(::lstat(path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0600);
@@ -201,7 +206,7 @@ TEST("a slow client or a late answer does not stop the others") {
     const auto path = f.dir / "ctl.sock";
     f.commands.on("fast", [] { return Reply("fast"); });
     f.commands.on("slow", []() -> Task<Reply> { return [] -> Task<Reply> { co_await sleep(200ms); co_return "slow"; }(); });
-    const auto server = ControlServer::open(path, f.commands);
+    const auto server = f.serve(path);
     auto       slow   = std::async(std::launch::async, [&] { return ask_app(path, "slow", 5s); });
     const Fd   idle(::socket(AF_UNIX, SOCK_STREAM, 0));  // Connects and says nothing.
     const auto address = local(path);
@@ -212,12 +217,27 @@ TEST("a slow client or a late answer does not stop the others") {
     CHECK(run_until([&] { return slow.wait_for(0s) == std::future_status::ready; }));
     CHECK_EQ(slow.get().text, "slow\n");
 }
+TEST("a client that comes before the commands waits for them") {
+    Files      f;
+    const auto path   = f.dir / "ctl.sock";
+    auto       server = ControlServer::open(path);
+    CHECK(server.has_value());
+    const Fd   early(::socket(AF_UNIX, SOCK_STREAM, 0));
+    const auto address = local(path);
+    CHECK(::connect(early.fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) == 0);
+    send_all(early.fd, "hello\n");
+    pollfd answer{ early.fd, POLLIN, 0 };
+    CHECK(!run_until([&] { return ::poll(&answer, 1, 0) > 0; }, 0.05));  // The main loop runs, and there is no answer yet.
+    f.commands.on("hello", [] { return Reply("here"); });
+    server->serve(f.commands);
+    CHECK_EQ(in_thread([&] { return read_all(early.fd); }), "here\n");
+}
 TEST("one app owns the control socket") {
     Files      f;
     const auto path = f.dir / "ctl.sock";
     f.commands.on("settings", [] { return Reply("ok settings"); });
     {
-        const auto first = ControlServer::open(path, f.commands), second = ControlServer::open(path, f.commands);
+        const auto first = f.serve(path), second = f.serve(path);
         CHECK(first && !second);
         CHECK_EQ(in_thread([&] { return ask_app(path, "settings", 2s); }).text, "ok settings\n");  // The second one leaves the socket alone.
     }
@@ -228,19 +248,19 @@ TEST("one app owns the control socket") {
         CHECK(::bind(dead.fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) == 0);
     }
     CHECK(file_info(path) && ask_app(path, "settings", 2s).kind == Answer::no_app);
-    CHECK(ControlServer::open(path, f.commands).has_value());
+    CHECK(f.serve(path).has_value());
     // Another file at the path stays.
     CHECK(write_file(path, "mine").has_value());
-    CHECK(!ControlServer::open(path, f.commands) && read_file(path) == "mine");
+    CHECK(!f.serve(path) && read_file(path) == "mine");
     remove_file(path);
-    CHECK(!ControlServer::open(f.dir / std::string(120, 'x'), f.commands));
+    CHECK(!f.serve(f.dir / std::string(120, 'x')));
     {
-        const auto server = ControlServer::open(path, f.commands);
+        const auto server = f.serve(path);
         remove_file(path);
         CHECK(write_file(path, "new owner").has_value());
     }
     CHECK(read_file(path) == "new owner");
-    CHECK(ControlServer::open(f.dir / "new/folder/ctl.sock", f.commands).has_value());
+    CHECK(f.serve(f.dir / "new/folder/ctl.sock").has_value());
 }
 
 // --- Private files ---------------------------------------------------------------------------------------------------
@@ -380,6 +400,7 @@ TEST("control requests become control lines") {
         { R"({"command":"screenshot","args":{"mode":"Full-Screen"}})", "capture screen" },
         { R"({"command":"record"})", "capture record" },
         { R"({"command":"annotate"})", "capture annotate" },
+        { R"({"command":"screenshot","args":{"mode":"Annotate"}})", "capture annotate" },
         { R"({"command":"check_for_updates"})", "update-check" },
         { R"({"command":"quit"})", "quit" },
         { R"({"command":"screenshot","args":{"mode":"cancel"}})", R"(400 {"ok":false,"error":"unknown capture mode"})" },
@@ -541,6 +562,12 @@ TEST("settings and history over the control socket") {
         { "get stop_phrase_text", "err on the side" },
         { "set scope_style amber", "ok scope_style=hex-ember" },
         { "get scope_style", "hex-ember" },
+        { "set model_lang EN", "ok model_lang=en" },
+        { "set model_lang en_US", "err model_lang does not accept the value \"en_US\" (expected auto or ISO language code)" },
+        { "set hud_height 99", "err hud_height does not accept the value \"99\" (expected 26|28|30)" },
+        { "set extra_dictation_hotkeys custom:auto:Key119  custom:F13", "ok extra_dictation_hotkeys=custom:auto:End custom:F13" },
+        { "set extra_dictation_hotkeys custom:F13 custom:F13", "err custom:F13 conflicts with Extra shortcut 2" },
+        { "get extra_dictation_hotkeys", "custom:auto:End custom:F13" },
         { "set", "err usage: set <key> <value>" },
         { "set haptics", "err usage: set <key> <value>" },
         { "scope silk", "ok scope=silk-braid" },
@@ -548,7 +575,11 @@ TEST("settings and history over the control socket") {
         { "height 28.9", "ok height=28" },
         { "height 99", "ok height=30" },
         { "height x", "err invalid height (expected 26|28|30)" },
+        { "height 1e3", "err invalid height (expected 26|28|30)" },
         { "snippets a=>b; c=>d", "ok snippets=2" },
+        { "snippets", "err usage: snippets <trigger=>text;trigger=>text> (\"get snippets\" shows them)" },
+        { "snippets  ", "err usage: snippets <trigger=>text;trigger=>text> (\"get snippets\" shows them)" },
+        { "get snippets", "a=>b\nc=>d" },
         { "history ship", "count=1\n#1 (40ms) We ship it\n" },
         { "history", "count=2\n#2 (7ms) err again\n#1 (40ms) We ship it\n" },
         { "stats", "dictations=2 words=5 wpm=5 saved_sec=0 audio_kb=0" },
@@ -565,10 +596,13 @@ TEST("settings and history over the control socket") {
     };
     for (const auto & [request, reply] : cases) CHECK_EQ(f.run(request), reply);
     for (const char * bad : { "diff bad", "diff 0", "delete -1", "undo", "delete 99999999999999999999", "delete 1 2" }) CHECK_EQ(f.run(bad), "err invalid id");
+    for (const char * bad : { "snippets a", "set snippets nothing here", "set replacements x" }) CHECK(f.run(bad).starts_with("err ") && f.run("get snippets") == "a=>b\nc=>d");
     CHECK(f.run("set sfx_preset x").contains("expected off|taptic|felt|drop|whisper|soft|thock|kalimba|wood|analog|click|classic|subtle"));
     CHECK(f.run("set nothing 1").starts_with("err ") && f.run("scope x").contains("expected hex-pearl|hex-ember|ghost-matrix|silk-braid|horizon-line"));
     const auto j = json::parse(f.run("settings --json"));
-    CHECK(j && j->str("scope_style") == "silk-braid" && j->num("hud_height") == 30 && !j->flag("haptics", true) && !j->find("snippets"));
+    CHECK(j && j->str("scope_style") == "silk-braid" && j->num("hud_height") == 30 && !j->flag("haptics", true) && !j->find("snippets") && j->str("extra_dictation_hotkeys") == "custom:auto:End custom:F13");
+    CHECK(f.run("set extra_dictation_hotkeys none") == "ok extra_dictation_hotkeys=" && f.settings->extra_dictation_hotkeys.empty());
+    CHECK(f.run("set paste_last_hotkey none") == "ok paste_last_hotkey=none" && json::parse(f.run("settings --json"))->str("paste_last_hotkey") == "none");
 
     SettingsStore other(f.settings.path());  // `cex` changes the file, and then tells the app.
     CHECK(other.update([](Settings & s) { s.typing_wpm = 60; }).has_value());
@@ -588,22 +622,55 @@ TEST("the state of the app") {
     Files f;
     add_state_commands(f.commands, f.settings, [] { return AppState{ .mode = "listening", .asr = "ready", .model = "Parakeet", .sample_rate = 16'000, .hud_visible = true, .cleanup_ready = true }; });
     CHECK_EQ(f.run("state"), "mode=listening draft_ready=false scope=hex-pearl motion=glass-sonar height=28 visible=true history_open=false asr=ready audio_sr=16000 hfp=true sfx=off media=nothing paste_last=" +
-                                 f.settings->paste_last_hotkey->text() + " live_preview=auto secure=false pause=running");
+                                 f.settings->paste_last_hotkey->text() + " live_preview=false secure=false pause=running");
     CHECK_EQ(f.run("state --json"), R"({"mode":"listening","scope":"hex-pearl","motion":"glass-sonar","height_pt":28,"visible":true,"history_open":false,"asr":"ready","model":"Parakeet","audio_sr":16000,"hfp":true,"secure_input":false,"pause_state":"running","cleanup_ready":true})");
     CHECK_EQ(f.run("inspect"), f.run("state"));
+    CHECK_EQ(f.run("get live_preview"), "0");  // The setting is "auto", and the app knows what this means for its model.
+}
+TEST("the status of the app for a person and for a script") {
+    Files     f;
+    AppStatus now{ .state = { .mode = "hidden", .asr = "ready", .model = "a.gguf" }, .permissions = { { "microphone", "granted" }, { "calendar", "unknown" } } };
+    add_status_command(f.commands, [&] { return now; });
+    const auto idle = f.run("status");
+    const auto j    = json::parse(idle);
+    CHECK(j && j->flag("running") && j->num("pid") == ::getpid() && j->num("memory_footprint_bytes") > 1'000'000 && !j->str("app_version").empty());
+    CHECK(idle.ends_with(R"("dictation":"idle","meeting":{"state":"idle"},"model":{"name":"a.gguf","state":"ready"},"permissions":{"microphone":"granted","calendar":"unknown"},"shortcuts":"running","window_open":false})"));
+    for (const auto & [mode, dictation] : { std::pair("listening", "recording"), std::pair("processing", "transcribing"), std::pair("error", "idle") }) {
+        now.state.mode = mode;
+        CHECK_EQ(json::parse(f.run("status"))->str("dictation"), dictation);
+    }
+    now = { .state = { .pause = "paused", .window_open = true }, .meeting = "recording", .meeting_id = "m1", .meeting_title = "A \"sync\"", .meeting_ms = 65'900, .permissions = {} };
+    CHECK(f.run("status").ends_with(R"("meeting":{"state":"recording","id":"m1","title":"A \"sync\"","elapsed_seconds":65},"model":{"name":"","state":"loading"},"permissions":{},"shortcuts":"paused","window_open":true})"));
+}
+TEST("start at login") {
+    Files       f;
+    bool        on = false, refused = false;
+    int         changes = 0;
+    const auto  main    = std::this_thread::get_id();
+    add_login_command(f.commands, [&] { return CHECK(std::this_thread::get_id() != main), on; },
+                      [&](bool value) -> Result<> { return ++changes, refused ? Result<>(fail("macOS refused")) : (on = value, Result<>()); });
+    const std::pair<const char *, const char *> cases[] = {
+        { "launch-at-login", "launch-at-login=off" }, { "launch-at-login on", "launch-at-login=on" }, { "launch-at-login", "launch-at-login=on" }, { "launch-at-login off", "launch-at-login=off" },
+        { "launch-at-login yes", "err usage: launch-at-login [on|off]" }, { "launch-at-login on off", "err usage: launch-at-login [on|off]" },
+    };
+    for (const auto & [request, reply] : cases) CHECK_EQ(f.run(request), reply);
+    refused = true;
+    CHECK(f.run("launch-at-login on") == "err macOS refused" && !on && changes == 3);
 }
 TEST("dictation over the control socket") {
     using enum DictationHooks::Phase;
     Files                 f;
     DictationHooks::Phase now      = idle;
-    bool                  quitting = false;
+    bool                  quitting = false, meeting = false, text = false;
     std::string           calls;
     add_dictation_commands(f.commands, { .now = [&] { return now; },
                                          .start = [&] { calls += "start ", now = recording; },
                                          .stop = [&] { calls += "stop ", now = finishing; },
                                          .cancel = [&] { calls += "cancel ", now = idle; },
                                          .quit = [&] { return calls += "quit ", quitting = now != idle, !quitting; },
-                                         .quitting = [&] { return quitting; } });
+                                         .quitting = [&] { return quitting; },
+                                         .busy = [&] { return meeting || now != idle; },
+                                         .paste_last = [&] { return calls += "paste ", text; } });
     const std::pair<const char *, const char *> cases[] = {
         { "stop", "ok idle" },      { "cancel", "ok idle" },          { "start", "ok starting" },     { "start", "ok already-active" }, { "stop", "ok stopping" },
         { "start", "ok already-active" }, { "toggle", "ok already-active" }, { "cancel", "ok cancelling" }, { "toggle", "ok starting" },      { "toggle", "ok stopping" },
@@ -611,6 +678,14 @@ TEST("dictation over the control socket") {
     };
     for (const auto & [request, reply] : cases) CHECK_EQ(f.run(request), reply);
     CHECK_EQ(calls, "cancel start stop cancel start stop quit cancel quit ");
+    calls = {}, quitting = false;
+    CHECK(f.run("paste-last") == "err there is nothing to paste" && (text = true) && f.run("paste-last") == "ok pasting" && f.run("start") == "ok starting");
+    CHECK_EQ(f.run("paste-last"), "err busy: a dictation is active");  // The text of the dictation comes to the same place.
+    CHECK_EQ(f.run("quit if-idle"), "err busy: a dictation, a meeting, or another recording is active");
+    CHECK(f.run("cancel") == "ok cancelling" && (meeting = true) && f.run("quit if-idle").starts_with("err busy: "));
+    meeting = false;
+    CHECK_EQ(f.run("quit if-idle"), "ok quit");
+    CHECK_EQ(calls, "paste paste start cancel quit ");
     for (const char * request : { "mode error", "level", "transcribe /a.wav" }) CHECK_EQ(f.run(request), "err unsupported in live mode (use --headless-daemon for mode/level/transcribe)");
 }
 

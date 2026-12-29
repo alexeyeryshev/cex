@@ -23,10 +23,11 @@ std::string_view take_word(std::string_view & text) {
     text.remove_prefix(word.size());
     return word;
 }
+bool opens(char32_t c) { return U"([{\"'“‘`"sv.contains(c); }
 std::vector<Word> words_of(std::string_view text) {
     std::vector<Word> words;
     for (auto word = take_word(text); !word.empty(); word = take_word(text)) {
-        const auto inner = trim_start(word, [](char32_t c) { return U"([{\"'“‘`"sv.contains(c); });
+        const auto inner = trim_start(word, opens);
         const auto core  = trim_end(inner, [](char32_t c) { return closes(c) || U",.?!;:`"sv.contains(c); });
         const bool near  = !words.empty() && word.data() == words.back().text.data() + words.back().text.size() + 1 && word.data()[-1] == ' ';
         words.push_back({ word, word.substr(0, word.size() - inner.size()), core, inner.substr(core.size()), near });
@@ -56,7 +57,8 @@ void             change(std::string & text, const Changes & changes) {
 
 Changes find_times(std::string_view text) {
     const auto words = words_of(text);
-    const auto word  = [&](size_t i) { return i < words.size() ? lower_ascii(words[i].core) : std::string(); };
+    // Also without a mark of the text before it: "]at".
+    const auto word  = [&](size_t i) { return i < words.size() ? lower_ascii(trim_start(words[i].core, [](char32_t c) { return opens(c) || closes(c); })) : std::string(); };
     // The word `n` places before the word `i`. A word of the last sentence does not count.
     const auto before = [&](size_t i, size_t n) { return i >= n && !ends_sentence(words[i - 1].text) ? word(i - n) : std::string(); };
 

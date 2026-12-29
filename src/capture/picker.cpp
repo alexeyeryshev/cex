@@ -3,6 +3,7 @@
 #include "../base/text.hpp"
 #include "../ui/glass.hpp"
 
+#include <CoreGraphics/CoreGraphics.h>
 #include <ranges>
 
 namespace cex {
@@ -25,6 +26,28 @@ constexpr std::string_view kHint = "Drag to record an area   ·   Space for full
 float       mode_width(std::string_view title) { return 32 + glass::width(title) + 14; }
 std::string size_text(Size s) { return std::format("{:.0f} × {:.0f}", std::max(s.w, 1.f), std::max(s.h, 1.f)); }
 
+// Fills `all` without the `hole`. Each step of a drag draws this. A path also costs the area of its hole, and this can be most of a large screen.
+void around(Canvas & c, Rect hole, Rect all, Color color) {
+    c.fill({ all.x, all.y, all.w, hole.y - all.y }, color);
+    c.fill({ all.x, hole.bottom(), all.w, all.bottom() - hole.bottom() }, color);
+    c.fill({ all.x, hole.y, hole.x - all.x, hole.h }, color);
+    c.fill({ hole.right(), hole.y, all.right() - hole.right(), hole.h }, color);
+}
+// The first thing on the clear overlay.
+void veil(Canvas & c, Rect all, Rect hole, float radius) {
+    if (!c.cg()) return;
+    const Color dark  = gray(0, kVeil);
+    const auto  state = c.clip(all);
+    CGContextSetBlendMode(c.cg(), kCGBlendModeCopy);  // To mix the color with the pixels below needs 20 ms on a 5K screen, and nothing is there.
+    if (hole.empty()) return c.fill(all, dark);
+    if (radius > 0) return c.fill(Path().rect(all).rect(hole, radius), dark, true);
+    // On whole pixels, no line shows between the parts. The second ring is the rest of a pixel at the hole.
+    const float px = c.scale(), x = std::floor(hole.x * px) / px, y = std::floor(hole.y * px) / px;
+    const Rect  box{ x, y, std::ceil(hole.right() * px) / px - x, std::ceil(hole.bottom() * px) / px - y };
+    around(c, box, all, dark);
+    around(c, hole, box, dark);
+}
+
 // The line around the selection is white with a dark edge, so it shows on each picture. It is outside of the selected pixels.
 void outline(Canvas & c, Rect r, float radius) {
     const float hair = 1 / std::max(c.scale(), 1.f);
@@ -33,8 +56,8 @@ void outline(Canvas & c, Rect r, float radius) {
         c.border(r.inset(-2), { gray(255, 0.96f), 2.5f }, radius + 2);
         return;
     }
-    c.border(r.inset(-1 - hair), { gray(0, 0.32f), hair });
-    c.border(r.inset(-1), { gray(255, 0.96f), 1 });
+    around(c, r.inset(-1), r.inset(-1 - hair), gray(0, 0.32f));
+    around(c, r, r.inset(-1), gray(255, 0.96f));
     const float arm = std::min(12.f, std::min(r.w, r.h) * 0.4f), w = 2.5f;
     if (arm < 4) return;
     for (const bool right : { false, true })
@@ -56,10 +79,12 @@ Rect crosshair(Canvas & c, CaptureMode mode, Point p, Size screen) {
         c.fill({ x - 0.5f - grow, y - arm - grow, 1 + 2 * grow, 2 * (arm + grow) }, color);
     };
     const float side = p.x + 10.25f > screen.w ? -7.f : 7.f, down = p.y + 10.25f > screen.h ? -7.f : 7.f;
+    const Rect  all{ x - 40, y - 40, 80, 80 };
     disc(x, y, 7 + 2 * hair, gray(255, halo));
     disc(x, y, 7, gray(0, 0.3f));
     if (c.cg()) {
-        const auto group = c.alpha(halo);  // The parts of the halo do not add up.
+        const auto here  = c.clip(all);
+        const auto group = c.alpha(halo);  // The parts of the halo do not add up. Without the clip, this layer is as large as the screen.
         arms(hair, kWhite);
         if (mode == CaptureMode::record) disc(x + side, y + down, 4.5f + 2 * hair, kWhite);
     }
@@ -70,7 +95,7 @@ Rect crosshair(Canvas & c, CaptureMode mode, Point p, Size screen) {
         glass::plate(c, tag, 5);
         glass::symbol(c, tag, "textformat", 9.5f, gray(255, glass::kInk), Weight::semibold);
     }
-    return { x - 40, y - 40, 80, 80 };
+    return all;
 }
 
 // The pixels around the pointer, large enough to count. A box marks the pixel under the pointer.
@@ -237,10 +262,7 @@ std::array<Rect, 4> PickerView::scene(Ui & ui, const Screen & s) const {
         hole = line = bounds.inset(2), target = bounds, radius = 10;
         name = cut(s.name, 48), value = size_text(screen);
     }
-    Path veil;
-    veil.rect(bounds);
-    if (!hole.empty()) veil.rect(hole, radius);
-    c.fill(veil, gray(0, kVeil), true);
+    veil(c, bounds, hole, radius);
     if (!hole.empty()) outline(c, line, radius), selection = line.inset(-6);
 
     if (s.pointer && !on_toolbar) {

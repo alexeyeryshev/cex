@@ -17,7 +17,7 @@ Mods mods_from_flags(uint64_t flags);
 
 using KeyCode = uint16_t;
 namespace key {
-inline constexpr KeyCode a = 0, c = 8, v = 9, k = 40, slash = 44, comma = 43, enter = 36, tab = 48, space = 49, backspace = 51, escape = 53, left = 123, right = 124,
+inline constexpr KeyCode a = 0, c = 8, v = 9, k = 40, slash = 44, comma = 43, enter = 36, keypad_enter = 76, tab = 48, space = 49, backspace = 51, escape = 53, left = 123, right = 124,
                          down = 125, up = 126, caps_lock = 57, microphone = 176, globe = 179;
 inline constexpr KeyCode s = 1, d = 2, f = 3, z = 6, q = 12, w = 13, r = 15, home = 115, page_up = 116, forward_delete = 117, end = 119, page_down = 121;
 inline constexpr KeyCode digits[] = { 29, 18, 19, 20, 21, 23, 22, 26, 28, 25 };  // The keys "0" to "9".
@@ -28,7 +28,7 @@ inline constexpr KeyCode chord_breaker = 0x44;
 std::string            key_name(KeyCode code);  // For files: "V", "F5", "Return", "Key200".
 std::optional<KeyCode> key_from_name(std::string_view name);
 std::string            key_label(KeyCode code);  // For people: "⌫" and not "Key51".
-bool                   works_alone(KeyCode code);  // F1 to F20 and the microphone key are shortcuts without modifiers.
+bool                   works_alone(KeyCode code);  // Nobody types with these keys, so they are shortcuts without modifiers: F1 to F20, Home, End.
 
 enum class Side : uint8_t { off, left, right, any, both };
 enum class Press : uint8_t { hold, tap, hold_or_double, double_tap };
@@ -62,6 +62,8 @@ struct Binding {
     [[nodiscard]] bool matches(Mods held) const;       // Exactly its modifiers are down.
     [[nodiscard]] bool still_down(Mods held) const;    // Its modifiers are down, maybe with more of them.
     [[nodiscard]] bool completes(const KeyEvent & e) const;  // This event is the last step of the shortcut.
+    [[nodiscard]] bool has(const KeyEvent & e) const;        // The same, or a repeat of its key.
+    [[nodiscard]] bool conflicts(const Binding & b) const;   // One press can be both. The way to press does not matter.
     [[nodiscard]] bool holds() const { return press == Press::hold || press == Press::hold_or_double; }  // The user talks while it is down.
     [[nodiscard]] bool only_modifiers() const { return !key; }
     [[nodiscard]] bool only_option() const { return !key && opt != Side::off && cmd == Side::off && ctrl == Side::off && shift == Side::off && !fn; }

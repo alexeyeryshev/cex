@@ -20,6 +20,8 @@ trackpad.
 | A row with changes | It stays open until the user saves or cancels. The page scrolls to it. | done | Test |
 | An entry changed elsewhere | The page does not overwrite it: "This entry changed elsewhere. Cancel and reopen it." | done | Test |
 | Wrong entries | An empty phrase, `=>`, `~` at the start, a phrase that is in use, and an empty snippet give a note. The text stays. | done | Test |
+| Rules of the terms | Each term is also a rule. The Replacements tab does not list these rules, but a note below the list counts them: "3 more from Terms". A click on it opens the terms. | done | Test, pictures; the place: by source |
+| A phrase of a term | A new replacement cannot have it: "That phrase is already managed in Terms." An equal rule of the user goes away when the terms change. | done | Test |
 | Several lines | Such an entry does not open: "Edit it with the command line." | done | Test |
 | Failed write | The text of the user stays in the fields, and the old entry stays in the settings. | done | Test |
 | Limits | 500 terms, 16 spellings for each term, 64 bytes for each. | done | Test |
@@ -40,13 +42,13 @@ trackpad.
 | Personal commands | Add, switch on and off, delete. Two commands cannot have the same trigger. | done | Test; by source |
 | Limits | 64 modes and 256 commands. | done | Test |
 | Narrow window | The switches get a line of their own. | done | Test, pictures |
-| Model, language, rules, and script of a mode | The page shows the language and the number of the rules. It has no controls for these values, for the order, or for icons of apps, because the reference has none. The settings file sets them, and the import from Hex sets the rules and the script. | done, as in the reference | Test of the summary |
+| Model, language, rules, and script of a mode | The page shows the language and the number of the rules. It has no controls for these values, for the order, or for icons of apps, because the reference has none. The settings file sets them, and the import from Hex sets the rules and the script. The model has no effect. | done, as in the reference | Test of the summary |
 
 ## Scripts
 
 | Feature | How it behaves (short) | State | Checked with |
 | --- | --- | --- | --- |
-| Config | `cex.config.ts` or `cex.config.js` in `~/.config/cex`. If only `~/.config/hex` exists, Cex uses it. The names of Hex (`hex.config.ts`, `@hex/commands`, `defineHexConfig`) also work. Two configs are an error. | done | Test |
+| Config | `cex.config.ts` or `cex.config.js` in `~/.config/cex`. If only `~/.config/hex` exists, Cex uses it. The variable `CEX_CONFIG_DIR` or `HEX_CONFIG_DIR` selects another folder. The names of Hex (`hex.config.ts`, `@hex/commands`, `defineHexConfig`) also work. Two configs are an error. | done | Test |
 | Transformations | The setting `dictation_transform` or the `transform` of a mode: one name or a list such as `lowercase,my-script`, at most 32. Three are built in: `lowercase`, `spongebob-case`, `no-trailing-punctuation`. | done | Test |
 | A step fails | The text stays as it is, and the next step runs. The error does not go to the log, because it can contain words of the user. | done | Test |
 | Commands with phrases | `open tab {n}` with the captures digit, letter, text, choice, and union, and `when` for an app or a website. The result is a list of actions. | done, as in the reference: only `cex --commands test --command` uses them | Test |
@@ -59,7 +61,16 @@ trackpad.
 | Programs | 10 s, at most 60 s, a process group of their own. All of its processes end after the time limit. | done | Test |
 | Change of a file | FSEvents tells about it, also through symbolic links. The last good config stays if the new one has an error. | done | Test |
 | No work, no memory | JavaScriptCore starts for the first script and ends after 90 s without use. A user without scripts does not load it. | done | Measurement |
-| Command line | `cex --commands status`, `list`, `init`, `approve`, and `test`. | done | Test |
+| Command line | `cex --commands status`, `list`, `init`, `approve`, and `test`. | done | Test; compared with Hex 4: 42 configs and 51 commands. Cex reads more TypeScript, and its errors name the position in the file of the user |
+
+## Differences of the scripts from Hex 4
+
+- Two files that import each other and read a `const` before its file ran are an error, as in the JavaScript standard. In Hex 4
+  this works.
+- If `run` gives a wrong action, the text comes at once. In Hex 4 it comes after the time limit of 1 s.
+- A wrong value of `dictation` in a command gives no error. In Hex 4 it is an error for the whole file. No part of Hex 4 uses
+  this value.
+- Cex accepts 12 forms of TypeScript that Hex 4 refuses.
 
 ## Measurements
 
@@ -74,6 +85,8 @@ MacBook with an M-series chip, release build, while other programs used the proc
 | Memory of the process with a running script, and after 90 s of rest | 5.6 MB, 5.2 MB |
 | Types out of TypeScript | 91 MB each second |
 | One event and one frame, 500 replacements or 64 modes | 3.0 ms, 3.3 ms (the window without a page: 1.2 ms) |
+| One frame with 5,000 replacements and 450 terms, also after a key or a scroll. The Mac had other work | 4.2 ms (an empty page: 2.8 ms) |
+| Save one rule of 5,000, with the write of the settings. The Mac had other work | 24 ms (an empty list: 21 ms) |
 | Import of a CSV file with 500 terms, with the write of the settings | 3.5 ms |
 | Save one rule of 500 | 0.9 ms |
 | 400 windows open and close | no growth of the memory |

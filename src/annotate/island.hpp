@@ -10,9 +10,13 @@
 //
 // `saved` opens into the list "Send to", and `sent` opens into the editor of the rule "Always…". A state goes away after some
 // seconds, but not while the pointer is on the island. Main thread only. A test draws the island on a `Stage`.
+//
+// The glass springs to the size of each state, and the content dissolves into the next content. The light on the edge tells what the island does:
+// it listens, it works, or it sent something. See hud/island_body.hpp and hud/glass_rim.hpp.
 #pragma once
 #include "../base/async.hpp"
-#include "../hud/curves.hpp"
+#include "../hud/glass_rim.hpp"
+#include "../hud/island_body.hpp"
 #include "../router/rules.hpp"
 #include "../ui/voice_meter.hpp"
 #include "../ui/window.hpp"
@@ -43,13 +47,22 @@ class Island : NoCopy {
 
     explicit Island(bool windows = true) : windows_(windows) {}
     ~Island();
-    void place(const ui::Screen & screen);  // At the start of a capture.
+    void place(const ui::Screen & screen);  // At the start of a capture. The light of the edge needs some time to be ready.
     void show(State state);
     void show_pen(Pen::Mode mode);
-    void hear(float rms) { meter_.feed(rms); }
+    void hear(float rms) {
+        if (!faces_.empty()) faces_.back().meter.feed(rms);
+    }
     void draw(ui::Ui & ui);
-    [[nodiscard]] Show shown() const { return faces_.empty() || leaves_ ? Show::nothing : faces_.back().state.show; }
+    [[nodiscard]] Show shown() const { return faces_.empty() || body_.leaves() ? Show::nothing : faces_.back().state.show; }
     [[nodiscard]] bool contains(ui::Point on_screen) const;
+
+    // The glass now, in the view.
+    struct Shape {
+        ui::Rect rect;
+        float    radius = 0, alpha = 0;
+    };
+    [[nodiscard]] Shape shape() const { return { pill_, body_.radius(), body_.alpha.value }; }
 
     Fn<int64_t()>                                     elapsed = [] { return 0; };  // The capture time in milliseconds.
     Fn<void()>                                        stop = [] {}, discard = [] {}, copy = [] {}, inspect = [] {}, undo = [] {}, forget = [] {};
@@ -59,74 +72,105 @@ class Island : NoCopy {
     Fn<void(size_t scope, size_t target)>             remember = [](size_t, size_t) {};  // Saves the rule.
 
   private:
-    // Two states show at the same time while one of them goes away.
+    // The open part under the pill: the list, or the editor. While it folds, it keeps its size and its content.
+    struct Sheet {
+        bool        open = false;
+        float       width = 0, tall = 0;
+        hud::Glide  presence;
+        std::string query;                   // Of the list, with the selected row and the first visible row.
+        int         selected = 0, top = 0;
+        float       wheel  = 0;
+        bool        always = false;
+        size_t      scope = 0, target = 0;   // Of the editor.
+    };
+    // All that one state shows. The old states dissolve behind the new one, so each one has its own copy, and nothing changes in it anymore.
     struct Face {
-        State      state;
-        uint64_t   id    = 0;
-        float      width = 0;               // Without the motion.
-        hud::Glide wide = {}, presence = {};
-        ui::Image  picture     = {};
-        bool       has_picture = false;
+        State                  state;
+        uint64_t               id = 0;
+        hud::Glide             width, presence, badge;
+        Sheet                  sheet;
+        std::string            time;         // Of the recording.
+        ui::VoiceMeter         meter;
+        Pen::Mode              pen;
+        bool                   asks = false;  // "Discard" or "Keep".
+        double                 undo = 0, grace = 25, copied = 0;  // Seconds. `grace` is more time for an undo while the pointer is here.
+        ui::Image              picture;
+        bool                   has_picture = false;
+        std::vector<ui::Image> icons;        // Of the rule.
     };
     // The width of a pill from left to right. The text gives way if the pill becomes too wide.
     struct Parts {
-        float lead = 40, text = 0, gap = 18, right = 0;
+        float               lead = 40, text = 0, gap = 18, right = 0;
+        [[nodiscard]] float width() const { return 2 * std::ceil((lead + text + gap + right) / 2 - 0.001f); }  // The middle is on a whole point, so all is sharp.
     };
-    [[nodiscard]] Parts measure(const Face & f) const;
-    [[nodiscard]] float sheet_height(const State & s) const;
-    [[nodiscard]] float room() const { return screen_.visible.w > 0 ? screen_.visible.w - 24 : 1e6f; }
-    [[nodiscard]] bool  can_open(const State & s) const { return s.show == Show::saved ? !s.sessions.empty() : s.show == Show::sent && s.rule; }
-    void open(bool on);
-    void close();
-    void leave();
-    void keep_time(ui::Ui & ui);
-    void fit_window();
-    bool watch(const ui::Event & e);
-    void drag(ui::Ui & ui);
-    Task<> load_picture(uint64_t id, std::string path);
+    [[nodiscard]] Parts     measure(const Face & f) const;
+    [[nodiscard]] float     sheet_height(const Face & f) const;
+    [[nodiscard]] ui::Size  size_of(const Face & f) const;  // Without the motion.
+    [[nodiscard]] float     room() const { return area_.w > 0 ? area_.w - 24 : 1e6f; }
+    [[nodiscard]] bool      can_open(const State & s) const { return s.show == Show::saved ? !s.sessions.empty() : s.show == Show::sent && s.rule; }
+    [[nodiscard]] bool      spins(const State & s) const;   // The light cannot tell that the island works.
+    void                    open(bool on);
+    void                    close();
+    void                    leave();
+    void                    finish();  // After the motion.
+    Task<>                  load(uint64_t id, std::string picture, std::vector<router::ScopeOption> scopes);
 
-    void dissolve(ui::Ui & ui, ui::Rect r, ui::Point middle, float presence, float scale, const Fn<void()> & body);
-    void part(ui::Ui & ui, ui::Rect r, bool on, const Fn<void()> & body, ui::Here here = {});
-    void draw_face(ui::Ui & ui, Face & f, ui::Rect pill, bool now);
-    void draw_recording(ui::Ui & ui, ui::Rect bar);
-    void draw_pen(ui::Ui & ui, ui::Rect r);
-    void draw_message(ui::Ui & ui, const Face & f, ui::Rect bar);
-    void draw_badge(ui::Ui & ui, const Face & f, ui::Point center);
-    void draw_undo(ui::Ui & ui, ui::Rect r);
-    void draw_saved(ui::Ui & ui, const Face & f, ui::Rect bar, float height);
-    void draw_send(ui::Ui & ui, const State & s, ui::Rect r);
-    void draw_list(ui::Ui & ui, const State & s, ui::Rect sheet);
-    void draw_editor(ui::Ui & ui, const State & s, ui::Rect sheet);
-    [[nodiscard]] std::vector<const router::Session *> found(const State & s) const;
+    void                    keep_time(ui::Ui & ui);
+    void                    move(ui::Ui & ui);
+    [[nodiscard]] ui::Point goal(ui::Size size) const;
+    void                    follow();
+    void                    aim(ui::Point on_screen);
+    bool                    watch(const ui::Event & e);
+    void                    drag(ui::Ui & ui);
+
+    // A length that springs together with the walls.
+    float wall(ui::Ui & ui, float to, ui::Here here = {}) { return hud::glide(ui, to, hud::kWalls, still_ ? 1e6f * dt_ : dt_, here); }
+    void  part(ui::Ui & ui, ui::Rect r, bool on, const Fn<void(ui::Rect)> & body, ui::Here here = {});
+    void  draw_face(ui::Ui & ui, Face & f);
+    void  draw_sheet(ui::Ui & ui, Face & f, bool now);
+    void  draw_recording(ui::Ui & ui, Face & f, ui::Rect bar);
+    void  draw_pen(ui::Ui & ui, const Pen::Mode & mode, ui::Rect r, ui::Rect reach);
+    void  draw_message(ui::Ui & ui, Face & f, ui::Rect bar);
+    void  draw_badge(ui::Ui & ui, const Face & f, ui::Point center);
+    void  draw_undo(ui::Ui & ui, const Face & f, ui::Rect r);
+    void  draw_always(ui::Ui & ui, const Face & f, ui::Rect r);
+    void  draw_saved(ui::Ui & ui, Face & f, ui::Rect bar);
+    void  draw_picture(ui::Ui & ui, const Face & f, ui::Rect bar);
+    void  draw_send(ui::Ui & ui, const Face & f, ui::Rect r);
+    void  draw_list(ui::Ui & ui, Face & f, ui::Rect sheet);
+    void  draw_editor(ui::Ui & ui, Face & f, ui::Rect sheet);
+    [[nodiscard]] static std::vector<const router::Session *> found(const Face & f);
+    [[nodiscard]] static std::vector<ui::Image>               icons_of(std::span<const router::ScopeOption> scopes);  // For another thread.
 
     bool                        windows_, still_ = false;  // `still_`: the user does not want motion.
     std::unique_ptr<ui::Window> window_;
     Subscription                user_;
     Timer                       gone_;
-    ui::Screen                  screen_;
-    ui::Rect                    frame_, pill_;             // Of the window on the screen, and of the glass in the window.
-    std::optional<ui::Point>    grab_;                     // The user drags the island.
+    ui::Rect                    area_, frame_, pill_;      // Where the island can be on the screen, the window there, and the glass in the window.
+    uint32_t                    screen_ = 0;
+    float                       tall_ = 0;                 // Of the window.
+    ui::Point                   home_;                     // On the screen, the middle of the top edge. The user can drag it.
+    hud::Glide                  x_, y_;                    // The same, now: an open sheet can need another place.
+    std::optional<ui::Point>    grab_;                     // The pointer drags the island here.
     enum class Press : uint8_t { none, inside, outside } press_ = Press::none;
+    bool                        deaf_ = true;              // The window ignores the pointer.
 
+    hud::GlassRim               rim_;
+    hud::IslandLight            light_;
+    hud::IslandBody             body_;
     std::vector<Face>           faces_;                    // The last one is the state now.
     uint64_t                    last_id_ = 0;
-    bool                        leaves_ = false;
-    Fn<void()>                  then_;                     // What a click does, after the view is complete.
     Pen::Mode                   pen_;
-    ui::VoiceMeter              meter_;
+    Fn<void()>                  then_;                     // What a click does, after the view is complete.
 
     // The time of the view, in seconds.
+    hud::FrameTime              frames_;
+    float                       dt_ = 0;                   // Zero if this pass does not move anything.
+    bool                        moves_ = false;            // The last frame asked for this one.
+    bool                        live_ = false;             // The state that the view draws now takes clicks.
     std::optional<double>       since_;                    // The state shows, or the pointer left.
-    double                      now_ = 0, life_ = 0, undo_ = 0, grace_ = 0, copied_ = 0, metered_ = 0;
-    bool                        holds_ = false, held_ = false, asks_ = false;  // The pointer keeps the state. "Discard" or "Keep".
-
-    bool                        open_ = false;             // The list, or the editor.
-    std::string                 query_;
-    int                         selected_ = 0, top_ = 0;   // Of the list: the selected row, and the first visible one.
-    float                       wheel_ = 0;
-    bool                        always_ = false;
-    size_t                      scope_ = 0, target_ = 0;   // Of the editor.
-    std::vector<ui::Image>      icons_;
+    double                      now_ = 0, life_ = 0;
+    bool                        holds_ = false, held_ = false;  // The pointer keeps the state.
     Alive                       alive_;
 };
 

@@ -5,10 +5,11 @@
 namespace cex {
 namespace {
 constexpr auto  kShortestHold = 180ms;  // Somebody only touched the key.
-constexpr auto  kTail = 160ms, kLongestTail = 420ms;
+constexpr auto  kTail = 160ms, kShortestTail = 50ms, kLongestTail = 420ms;
+constexpr auto  kWordEnd   = 120ms;  // After so much silence, the last word is complete.
 constexpr auto  kPatience  = 30s;
 constexpr auto  kErrorTime = 1400ms;
-constexpr float kSilence   = 0.002f;  // A closed or broken microphone.
+constexpr float kSilence   = 0.0002f;  // A closed or broken microphone.
 
 using Samples = std::chrono::duration<int64_t, std::ratio<1, 16'000>>;
 }  // namespace
@@ -18,8 +19,8 @@ using enum Machine::Phase;
 
 Order Machine::start(bool hands_free, Time now) {
     if (take_.phase == tail) {  // The recording goes on.
-        take_.phase = listening;
-        pause_      = {};
+        take_.phase = listening, take_.hands_free = hands_free, take_.resumed = true;
+        pause_ = silence_ = {};
         return Order::none;
     }
     if (take_.active()) return Order::none;
@@ -34,25 +35,30 @@ Order Machine::stop(Time now, bool with_tail) {
     if (!take_.hands_free && now - started_ < kShortestHold) return done(), Order::drop;
     released_ = now;
     if (!with_tail) return finish(now);
-    // The last word is complete if the user was quiet before the release.
     take_.phase = tail;
-    speech_     = {};
-    due_        = now + (pause_ < 60ms ? kTail : std::max<std::chrono::nanoseconds>(kTail - pause_, pause_ < 120ms ? 80ms : 50ms));
+    due_        = now + kTail;
+    end_after_silence(now);
     return Order::prepare;
 }
+void Machine::end_after_silence(Time now) {
+    if (silence_ > 0ns) due_ = std::min(due_, std::max(now + kWordEnd - silence_, released_ + kShortestTail));
+}
 
-Order Machine::hear(const AudioBlock & b, Time now) {
+void Machine::hear(const AudioBlock & b, Time now) {
     const std::chrono::nanoseconds time = Samples(b.pcm.size());
     take_.heard |= b.speech;
-    peak_ = std::max(peak_, b.peak);
-    if (take_.listening()) pause_ = b.quiet && !b.speech && take_.heard ? pause_ + time : 0ns;
-    if (take_.phase != tail) return Order::none;
-    if (!b.quiet) due_ = std::max(due_, released_ + kTail);
-    // One block can be the sound of the key. Two blocks give the time to hear a third one.
-    const auto before = std::exchange(speech_, b.speech ? speech_ + time : 0ns);
-    if (speech_ >= 40ms) due_ = std::max(due_, std::min(now + (speech_ < 60ms ? 30ms : 100ms), released_ + kLongestTail));
-    // The last word ended after the release. The rest of the tail is time for the model.
-    return before > speech_ ? Order::prepare : Order::none;
+    peak_   = std::max(peak_, b.peak);
+    sound_  = b.quiet ? 0ns : sound_ + time;
+    speech_ = b.speech ? speech_ + time : 0ns;
+    // A short sound is the click of a key. It does not end a pause. But if it goes on, it can be a word.
+    const bool click = sound_ < 60ms;
+    if (take_.listening()) pause_ = click && take_.heard ? pause_ + (b.quiet ? time : 0ns) : 0ns;
+    silence_ = b.silent && take_.heard ? std::max<std::chrono::nanoseconds>(silence_ + time, 60ms) : 0ns;  // `silent` comes 60 ms after the last sound.
+    if (take_.phase != tail) return;
+    b.silent ? end_after_silence(now) : void(due_ = std::max(due_, released_ + kTail));  // The end of a word can be soft.
+    if (b.quiet) return;
+    due_ = std::max(due_, click ? std::min(now + 25ms, released_ + kLongestTail) : released_ + kTail);
+    if (speech_ >= 60ms) due_ = std::max(due_, std::min(now + 100ms, released_ + kLongestTail));
 }
 
 Order Machine::finish(Time now) {
@@ -78,7 +84,9 @@ void Machine::keep_recording() {
     if (take_.listening()) take_.hands_free = true;
 }
 
-std::optional<Machine::Time> Machine::deadline() const { return take_.listening() || (!take_.active() && error_.empty()) ? std::nullopt : std::optional(due_); }
+std::optional<Machine::Time> Machine::deadline() const {
+    return take_.listening() || due_ == Time::max() || (!take_.active() && error_.empty()) ? std::nullopt : std::optional(due_);
+}
 
 Order Machine::tick(Time now) {
     if (const auto end = deadline(); !end || now < *end) return Order::none;

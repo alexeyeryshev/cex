@@ -1,5 +1,6 @@
 #include "calls.hpp"
 
+#include "../base/paths.hpp"
 #include "../system/clipboard.hpp"
 
 namespace cex {
@@ -7,6 +8,7 @@ namespace {
 
 // A page can get its address or its name later. Without a question for the user, there is no hurry.
 constexpr auto kNoPage = 1s, kPage = 2s, kIdlePage = 10s;
+constexpr auto kPatience = 15s;  // Headphones give their first sound some seconds after the start.
 
 // Holds a subscription while it is necessary.
 template <class F> void keep(std::optional<Subscription> & watch, bool wanted, F && begin) {
@@ -18,7 +20,8 @@ Result<> only_error(const Result<std::string> & r) { return r ? Result<>{} : std
 
 }  // namespace
 
-Calls::Calls(SettingsStore & settings, Meetings & meetings, CallHost host) : settings_(settings), meetings_(meetings), host_(std::move(host)) {
+Calls::Calls(SettingsStore & settings, Meetings & meetings, CallHost host)
+    : settings_(settings), meetings_(meetings), host_(std::move(host)), seen_(data_path("seen-calls.json")) {
     connections_ = {
         settings_.changed.connect([this](const Settings &) { update(); }),
         meetings_.changed.connect([this] { step(); }),
@@ -56,7 +59,8 @@ void Calls::step() {
     if (!calendar_watch_) events_.clear(), dismissed_.clear();
 
     read_pages(now);
-    switch (detector_.update(calls(), s, recording_, now)) {
+    const std::vector<Call> active = calls();
+    switch (detector_.update(active, s, recording_, now)) {
     case CallDetector::Action::record:
         if (!meetings_.current()) (void) start(detector_.candidate());
         break;
@@ -64,19 +68,33 @@ void Calls::step() {
     case CallDetector::Action::none: break;
     }
 
-    const bool   idle  = on && !meetings_.current() && !detector_.offer();
+    // A page that is not a call service gets a row in the settings only if Cex offered to record it.
+    for (const Call & c : active)
+        if (on && c.known) seen_.note(c, now_ms);
+    if (const Call * c = detector_.offer()) seen_.note(*c, now_ms);
+
+    const bool   idle  = on && s.meetings_reminder && !meetings_.current() && !detector_.offer();
     const auto * event = idle ? event_to_announce(events_, now_ms, dismissed_) : nullptr;
     reminder_ = event ? std::optional(*event) : std::nullopt;
     if (!on || recording_ || detector_.offer() || reminder_) saved_.reset();
 
     next_ = detector_.deadline();
     const auto at = [this](Time t) { next_ = next_ ? std::min(*next_, t) : t; };
+    silence_ = silent_side();
+    if (silence_ != Silence::none && now - since_ < kPatience) at(since_ + kPatience), silence_ = Silence::none;
     if (const int64_t t = idle ? next_announcement(events_, now_ms, dismissed_) : INT64_MAX; t != INT64_MAX) at(now + std::chrono::milliseconds(t - now_ms));
     for (const auto & [_, tab] : tabs_)
         if (!recording_ && !tab.reading) at(tab.next);
     const auto wait = next_ ? std::max<Clock::duration>(*next_ - now, 0s) : 0s;
     timer_ = next_ ? Timer::once(wait, [this] { step(); }, std::min<Clock::duration>(wait / 10, 1s)) : Timer();
     changed();
+}
+
+// Nobody speaks for a long time in many calls, but real sound always has some noise. So the sign is that no real sound came since the start.
+Silence Calls::silent_side() const {
+    if (!recording_) return Silence::none;
+    if (!users_.empty() && !meetings_.heard(MeetingTrack::microphone)) return Silence::microphone;  // Without a call, the user perhaps wants no microphone.
+    return meetings_.heard(MeetingTrack::system) || host_.sound_allowed() ? Silence::none : Silence::others;
 }
 
 void Calls::read_pages(Time now) {
@@ -149,7 +167,7 @@ Result<> Calls::act(Capsule::Action action) {
     case Capsule::Action::read_rules: detector_.hold_offer(true, host_.now()); break;
     case Capsule::Action::leave_rules: detector_.hold_offer(false, host_.now()); break;
     case Capsule::Action::join:
-        if (const std::string link = reminder_ ? call_link(*reminder_) : ""; !link.empty()) host_.open_url(link);
+        if (const std::string link = reminder_ ? reminder_->link : ""; !link.empty()) host_.open_url(link);
         break;
     case Capsule::Action::stop: return only_error(meetings_.stop());
     case Capsule::Action::keep: detector_.keep_recording(); break;
@@ -176,14 +194,33 @@ void Calls::copy_text(const Meeting & m) const {
     now && now->id == m.id ? copy(meetings_.current_lines()) : copy(meetings_.library().lines(m));
 }
 
-std::optional<Capsule::Content> Calls::capsule() const {
-    if (recording_) {
-        if (const auto & end = detector_.ended()) return Capsule::Ended{ end->label, end->stop_at };
-        if (!settings_->meetings_indicator) return {};
-        return Capsule::Recording{ since_, meetings_.paused(), meetings_.muted() };
+Task<> Calls::copy_last() const {
+    if (!meetings_.current_lines().empty()) copy_text(*meetings_.current());
+    else {
+        const auto  files = meetings_.library();
+        const bool  names = settings_->meetings_speaker_names;
+        std::string text;
+        co_await background();
+        for (const Meeting & m : files.list())
+            if (const auto lines = files.lines(m); !lines.empty()) {
+                text = meeting_document(m, lines, names);
+                break;
+            }
+        co_await main_thread();
+        if (!text.empty()) clipboard::copy(text);
     }
-    if (const Call * c = detector_.offer()) return Capsule::Offer{ c->title.empty() ? c->headline() : c->title, c->label, c->key, !c->browser.empty(), c->can_always_record() };
-    if (reminder_) return Capsule::Reminder{ reminder_->title, "Starts " + start_label(reminder_->start_ms, host_.now_ms()), !call_link(*reminder_).empty() };
+}
+
+std::optional<Capsule::Content> Calls::capsule() const {
+    const Meeting * now = meetings_.current();
+    if (recording_) {
+        if (const auto & end = detector_.ended()) return Capsule::Ended{ end->stop_at };
+        if (!settings_->meetings_indicator) return {};
+        return Capsule::Recording{ since_, now ? std::string(now->shown_title()) : "", meetings_.paused(), meetings_.muted(), text_of(silence_) };
+    }
+    if (now && now->status == MeetingStatus::transcribing && !now->imported) return Capsule::Saving{};
+    if (const Call * c = detector_.offer()) return Capsule::Offer{ c->title.empty() ? c->headline() : c->title, c->label, c->can_always_record() };
+    if (reminder_) return Capsule::Reminder{ reminder_->title, "Starts " + start_label(reminder_->start_ms, host_.now_ms()), !reminder_->link.empty() };
     if (saved_) return Capsule::Saved{ std::string(saved_->shown_title()), saved_->duration_ms.value_or(0) };
     return {};
 }

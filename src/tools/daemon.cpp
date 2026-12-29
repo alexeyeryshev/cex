@@ -5,6 +5,7 @@
 #include "../asr/chunks.hpp"
 #include "../audio/file.hpp"
 #include "../base/paths.hpp"
+#include "../meetings/commands.hpp"
 #include "../net/store_commands.hpp"
 #include "../text/pipeline.hpp"
 
@@ -25,6 +26,7 @@ struct Daemon {
         if (speech.state() == Speech::State::empty || speech.state() == Speech::State::failed) speech.load(model);
         auto pcm = read_audio(path);
         if (!pcm) co_return std::unexpected(pcm.error());
+        if (pcm->empty()) co_return fail("the file contains no audio");
         const auto t = co_await transcribe_long(speech, std::make_shared<const std::vector<float>>(std::move(*pcm)));
         if (!t) co_return std::unexpected(t.error());
         const std::string text = plain_transcript(t->text, *settings);
@@ -45,22 +47,31 @@ CommandResult headless_daemon(Args & args) {
 
     Commands commands;
     add_store_commands(commands, d.settings, d.history);
-    commands.on("state", [&] {
+    commands.on("state|inspect", [&] {
         return Reply(std::format("mode={} scope={} level={} model_loaded={} display=headless", d.mode, name_of(d.settings->scope), d.level, d.speech.state() == Speech::State::ready));
     });
     commands.on("mode", [&](std::string mode) -> Reply {
-        if (mode != "hidden" && mode != "listening" && mode != "processing" && mode != "error") return fail("invalid mode (expected hidden|listening|processing|error)");
-        return "ok mode=" + (d.mode = std::move(mode));
+        constexpr std::pair<std::string_view, std::string_view> kModes[] = { { "hidden", "hidden" }, { "listening", "listening" }, { "processing", "processing" }, { "error", "error" },
+                                                                             { "idle", "hidden" },   { "recording", "listening" }, { "finalizing", "processing" } };
+        const auto at = std::ranges::find(kModes, mode, [](const auto & m) { return m.first; });
+        return at == std::end(kModes) ? fail("invalid mode (expected hidden|listening|processing|error)") : Reply("ok mode=" + (d.mode = at->second));
     });
     commands.on("level", [&](std::string text) -> Reply {
-        const auto level = parse_double(text);
+        const auto level = parse_decimal(text);
         return level ? Reply(std::format("ok level={}", d.level = std::clamp(*level, 0., 1.))) : fail("invalid level (expected float 0.0..1.0)");
     });
     commands.on("transcribe", [&](std::string path) { return d.transcribe(std::move(path)); });
+    commands.on("models", [] { return Reply("none"); });  // The app has this list.
+    commands.on("meeting|meeting status", [] { return Reply("state=idle id=none enabled=false"); });
+    commands.on("meeting --json|meeting status --json", [] { return Reply(R"({"state":"idle"})"); });
+    commands.on("meeting start|meeting stop", [](std::string) -> Reply { return fail("live mode only"); });
+    for (const std::string verb : { "list", "show", "search" })
+        commands.on("meeting " + verb, [&d, verb](std::string words) { return read_meetings(MeetingLibrary::standard(*d.settings), verb + " " + words, d.settings->meetings_speaker_names); });
     commands.on("quit", [&] { return on_main(stop_main_loop), Reply("ok quit"); });  // After the answer.
 
-    const auto server = ControlServer::open(std::string(*socket), commands);
+    auto server = ControlServer::open(std::string(*socket));
     if (!server) return failed("failed to open control socket {}: {}", *socket, server.error().message);
+    server->serve(commands);
     if (preload) {
         const auto loaded = d.speech.changed.connect(stop_main_loop);
         for (d.speech.load(d.model); d.speech.state() == Speech::State::loading;) run_main_loop();

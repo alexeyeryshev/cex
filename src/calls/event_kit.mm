@@ -2,6 +2,7 @@
 #include "../base/async.hpp"
 #include "../base/text.hpp"
 #include "calendar.hpp"
+#include "catalog.hpp"
 
 #import <AppKit/AppKit.h>
 #import <EventKit/EventKit.h>
@@ -17,28 +18,19 @@ std::string text(NSString * s) { return one_line(str(s), 500); }
 // Other people write these texts, so they can have any length.
 NSString * start_of(NSString * s) { return s.length > kLongest ? [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:kLongest].location] : s; }
 
-// Many calendars put the address of the call only into the notes.
-std::string link_in_notes(NSString * notes) {
-    NSString * const s     = start_of(notes);
-    const NSRange    start = [s rangeOfString:@"https://" options:NSCaseInsensitiveSearch];
-    if (!s || start.location == NSNotFound) return {};
-    NSString * const rest = [s substringFromIndex:start.location];
-    const NSRange    end  = [rest rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    return str(end.location == NSNotFound ? rest : [rest substringToIndex:end.location]);
-}
-
 CalendarEvent convert(EKEvent * e) {
     CalendarEvent out{
         .id        = str(e.eventIdentifier ?: e.calendarItemIdentifier),
         .title     = text(e.title),
-        .url       = e.URL ? str(start_of(e.URL.absoluteString)) : link_in_notes(e.notes),
-        .location  = str(start_of(e.location)),
         .start_ms  = std::llround(e.startDate.timeIntervalSince1970 * 1000),
         .end_ms    = std::llround(e.endDate.timeIntervalSince1970 * 1000),
         .all_day   = static_cast<bool>(e.allDay),
         .free      = e.availability == EKEventAvailabilityFree,
         .cancelled = e.status == EKEventStatusCanceled,
     };
+    // Many calendars put the address of the call only into the notes.
+    for (NSString * place in @[ e.URL.absoluteString ?: @"", e.location ?: @"", e.notes ?: @"" ])
+        if (out.link.empty()) out.link = call_link(str(start_of(place)));
     for (EKParticipant * p in e.attendees) out.declined |= p.currentUser && p.participantStatus == EKParticipantStatusDeclined;
     return out;
 }

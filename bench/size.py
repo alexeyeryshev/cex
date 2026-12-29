@@ -2,7 +2,8 @@
 """Measures the size of each app with the same method for all: bundle, Mach-O files, ZIP, DMG, and system libraries.
 
 The ZIP comes from `ditto`, as in the build script of Hex. The DMG is an LZMA image (ULMO) with the app and a link to
-/Applications, as in the Hex releases. The libraries are the system libraries that the Mach-O files name in `otool -L`.
+/Applications, as in the Hex releases. Its size changes by up to 3 % from run to run, so the smallest of three images counts.
+The libraries are the system libraries that the Mach-O files name in `otool -L`.
 
 Usage: size.py --out results.json [--impl rust,blood,cex]
 """
@@ -23,10 +24,11 @@ def measure(app):
         os.makedirs(f"{t}/dmg")
         sh("cp", "-cR", app, f"{t}/dmg/")
         os.symlink("/Applications", f"{t}/dmg/Applications")
-        sh("hdiutil", "create", "-quiet", "-fs", "APFS", "-format", "ULMO", "-volname", "App", "-srcfolder", f"{t}/dmg", f"{t}/a.dmg")
+        images = [f"{t}/{n}.dmg" for n in range(3)]
+        for image in images: sh("hdiutil", "create", "-quiet", "-fs", "APFS", "-format", "ULMO", "-volname", "App", "-srcfolder", f"{t}/dmg", image)
         sh("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, f"{t}/a.zip")
         return dict(bundle_mb=sum(map(os.path.getsize, files)) / 1e6, code_mb=sum(map(os.path.getsize, code)) / 1e6,
-                    dmg_mb=os.path.getsize(f"{t}/a.dmg") / 1e6, zip_mb=os.path.getsize(f"{t}/a.zip") / 1e6, system_libraries=len(libs), libraries=sorted(libs))
+                    dmg_mb=min(map(os.path.getsize, images)) / 1e6, zip_mb=os.path.getsize(f"{t}/a.zip") / 1e6, system_libraries=len(libs), libraries=sorted(libs))
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--out", required=True); ap.add_argument("--impl", default="rust,blood,cex")

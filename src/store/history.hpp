@@ -98,12 +98,17 @@ class HistoryStore : NoCopy {
     Result<> forget_recordings(std::span<const std::string> names);  // The files are gone.
     [[nodiscard]] std::vector<FileInfo> unreadable() const;          // Old files of the history that Cex could not read.
 
-    Signal<> changed;
+    // `add` and `remove_before` run while no window is open. The store keeps their last error until the History page takes
+    // it, or until the same work succeeds.
+    [[nodiscard]] std::string take_problem() { return std::exchange(problem_, {}); }
+
+    Signal<> changed;  // Also after an error that waits for the page.
 
   private:
     Result<> rewrite(const Fn<bool(Entry &)> & change);
     void     remove_unreadable(int64_t before_ms) const;
-    std::string path_, recordings_;
+    void     keep_problem(std::string_view what, const Error * error);
+    std::string path_, recordings_, problem_;
 };
 
 }  // namespace cex

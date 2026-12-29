@@ -1,5 +1,6 @@
 #include "audio/file.hpp"
 #include "audio/pauses.hpp"
+#include "base/paths.hpp"
 #include "base/text.hpp"
 #include "check.hpp"
 #include "drop/transcriber.hpp"
@@ -10,6 +11,7 @@
 #include <fcntl.h>
 #include <mutex>
 #include <numeric>
+#include <stdexcept>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <thread>
@@ -17,13 +19,14 @@
 namespace cex {
 namespace {
 
-// The text of a temporary file goes to another folder, so these tests do not work in /tmp.
+// The text of a temporary file goes to another folder. So this folder is not in /tmp, also if the repository is there.
 struct WorkFolder {
     std::string path;
     WorkFolder() {
         (void) make_folders("build");
-        char name[] = "build/drop-test-XXXXXX";
-        path        = real_path(::mkdtemp(name) ? name : ".");
+        std::string name = real_path("build").starts_with("/private/") ? home_path("Library/Caches/cex-drop-test-XXXXXX") : "build/drop-test-XXXXXX";
+        if (!::mkdtemp(name.data())) throw std::runtime_error("cannot make " + name);  // The destructor deletes only its own folder.
+        path = real_path(name);
     }
     ~WorkFolder() { (void) remove_tree(path); }
     std::string operator/(std::string_view name) const { return std::format("{}/{}", path, name); }
@@ -238,11 +241,17 @@ TEST("files that cannot work") {
     CHECK_EQ(result(app.dir / "talks/missing.wav"), "Could not decode audio file missing.wav");
     CHECK(write_wav(app.dir / "talks/nothing.wav", {}));
     CHECK_EQ(result(app.dir / "talks/nothing.wav"), "No audio samples found in nothing.wav");
-    // Models write such a phrase for silence.
+    // Models write such a phrase for the noise of a room.
     fake.answer = "Thank you.";
-    CHECK(write_wav(app.dir / "talks/quiet.wav", std::vector<float>(48'000, 0.f)));
+    std::vector<float> room(48'000);
+    for (float & v : room) v = uniform(-0.0004f, 0.0004f);
+    CHECK(write_wav(app.dir / "talks/quiet.wav", room));
     CHECK_EQ(result(app.dir / "talks/quiet.wav"), "Saved empty transcript quiet.txt (no speech detected)");
     CHECK_EQ(app.text("quiet.txt"), "\n");
+    // The model does not see digital silence.
+    const int runs = fake.runs;
+    CHECK(write_wav(app.dir / "talks/mute.wav", std::vector<float>(100 * kSampleRate)));
+    CHECK(result(app.dir / "talks/mute.wav") == "Saved empty transcript mute.txt (no speech detected)" && fake.runs == runs);
     CHECK_EQ(result(app.talk("thanks.wav", 2)), "Saved transcript thanks.txt");
     fake.error = "the engine has a problem with a very long description that nobody wants to read";
     CHECK_EQ(result(app.talk("error.wav", 2)), "Could not transcribe error.wav: the engine has a problem with a very long description tha…");
@@ -299,7 +308,9 @@ TEST("the model comes back after the app freed it") {
     app.speech.unload();
     CHECK(app.finish() && app.loads == 2);
     CHECK_EQ(app.notes.back(), "Saved transcript long.txt");
-    CHECK_EQ(split_words(app.text("long.txt")).size(), 3u);
+    int words = 0;  // Without a model, the app does not know the best length of a piece. But no word is lost.
+    for (const auto part : split_words(app.text("long.txt"))) words += parse_number<int>(part).value_or(0);
+    CHECK_EQ(words, 85);
 }
 TEST("a dictation interrupts a piece, and the piece runs again") {
     App app;

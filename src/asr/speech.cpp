@@ -2,6 +2,7 @@
 
 #include "../base/log.hpp"
 #include "../base/text.hpp"
+#include "piece.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -11,16 +12,6 @@ namespace cex {
 namespace {
 
 constexpr size_t kMaxTerms = 512, kMaxSounds = 1'024, kMaxLanguage = 15;
-
-// The end of a sentence needs some silence, and a model invents words for a very short clip.
-constexpr size_t kShortestClip = 24'000, kEndSilence = 6'400;
-std::vector<float> with_silence(std::span<const float> pcm) {
-    std::vector<float> out;
-    out.reserve(std::max(pcm.size(), kShortestClip) + kEndSilence);
-    out.append_range(pcm);
-    out.resize(out.capacity());
-    return out;
-}
 
 }  // namespace
 
@@ -134,12 +125,12 @@ void Speech::warm_up() {
     });
 }
 
-Task<Result<Transcript>> Speech::transcribe(Pcm pcm, SpeechOptions options, std::stop_token stop) {
+Task<Result<Transcript>> Speech::transcribe(Pcm pcm, SpeechOptions options, std::stop_token stop, size_t before) {
     const auto worker = worker_;
     co_await on(worker->queue);
     Result<Transcript> t = std::unexpected(kCancelled);
     if (!worker->recognizer) t = fail("{}", worker->error);
-    else if (!stop.stop_requested()) t = worker->recognizer->run(with_silence(*pcm), checked(std::move(options)), stop);
+    else if (!stop.stop_requested()) t = transcribe_piece(*pcm, before, checked(std::move(options)), [&](std::span<const float> sound, const SpeechOptions & o) { return worker->recognizer->run(with_silence(sound), o, stop); });
     co_await main_thread();
     // A request to stop can arrive after the last look of the engine.
     if (stop.stop_requested()) co_return std::unexpected(kCancelled);

@@ -33,11 +33,11 @@ Hud::Hud(SettingsStore & settings, Fn<bool()> live_words, std::unique_ptr<hud::H
 
 void Hud::show(const DictationStatus & status) {
     using enum DictationStatus::Phase;
-    const bool fails = status.phase == error && status_.phase != error;
-    status_          = status;
+    const bool says = !status.message.empty() && status.message != status_.message;
+    status_         = status;
     if (status.phase != idle) end_preview();
     update();
-    if (fails && !status.message.empty()) host_->announce(status.message);
+    if (says) host_->announce(status.message);
 }
 
 void Hud::level(const AudioBlock & block) {
@@ -82,12 +82,12 @@ Task<Result<>> Hud::load_shaders(std::string path) {
     co_return {};
 }
 
-// A preview shows also without a visible HUD, and an error always does.
+// A preview shows also without a visible HUD, and an error or a question always does.
 hud::Mode Hud::mode() const {
     using enum DictationStatus::Phase;
     if (status_.phase == error) return hud::Mode::error;
     if (status_.phase == idle) return preview_;
-    if (!settings_->hud_visible) return hud::Mode::hidden;
+    if (!settings_->hud_visible && status_.message.empty()) return hud::Mode::hidden;
     return status_.phase == listening ? hud::Mode::listening : hud::Mode::processing;
 }
 
@@ -109,15 +109,18 @@ void Hud::update() {
 
     const bool reveals = !std::exchange(visible_, true);
     if (reveals) free_later_.stop(), last_frame_.reset(), screen_.start(host_->screen_at(host_->pointer()));
-    else if (anchor_ == settings_->anchor) return;  // The next frame shows the change.
+    else if (place_ == target()) return;  // The next frame shows the change.
     place();
     step(reveals ? kFirstFrame : 0);
     if (reveals) host_->show();
 }
 
+hud::Place Hud::target() const {
+    const Settings & s = *settings_;
+    return hud::place(s.anchor, screen_.now(), float(s.hud_height), s.labs_hud_height ? float(s.labs_hud_bottom_gap) : hud::kGap);
+}
 void Hud::place() {
-    anchor_ = settings_->anchor;
-    place_  = hud::place(anchor_, screen_.now());
+    place_ = target();
     host_->place(place_.window, screen_.now().scale);
 }
 

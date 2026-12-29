@@ -17,8 +17,8 @@ random inputs and gave the same results. See "Comparison with the reference" for
 7. Snippets, spoken commands, spoken quotes, and spoken symbols.
 8. Names on the screen, the period in chat apps, and the text before the caret.
 9. Labs: spoken formatting, filler words, technical words, the period at the end, and the signature.
-10. The history gets the text of this step. Then come the replacements and the style of the mode, and the personal commands.
-11. The script of the user (`src/scripting`), and then the text of the clipboard.
+10. The replacements and the style of the mode, and the personal commands.
+11. The script of the user (`src/scripting`). The history gets the text of this step. Then the text of the clipboard goes into it.
 
 ## Text
 
@@ -29,7 +29,7 @@ random inputs and gave the same results. See "Comparison with the reference" for
 | Double words | "the the" becomes "the", for eight small words. | done | Test, compared |
 | Replacements | The leftmost and longest match wins, then the first rule. Case does not matter in any script. Whole words, or parts of words with `~`. | done | Test, compared |
 | Terms | A term writes itself in its own case, and each of its sounds becomes the term. | done | Test, compared |
-| Snippets | A trigger alone becomes exactly the snippet. In a sentence, only the trigger changes. | done | Test, compared |
+| Snippets | A trigger alone becomes exactly the snippet. In a sentence, only the trigger changes. Case does not matter in any script. The snippets run one after the other, so the text of one can contain the trigger of the next one. | done | Test, compared |
 | Spoken commands | "new line", "new paragraph", "open quote", "close quote", "quote … unquote", also in Spanish with and without accents. "Newline" only alone. | done | Test, compared |
 | "Scratch that" | Also "undo last dictation". The app undoes the last paste. | done | Test; the undo: module `paste` |
 | Spoken quotes | Only "quote … unquote" with 1 to 12 words, if the commands are off and the clean-up is on. | done | Test, compared |
@@ -49,6 +49,7 @@ random inputs and gave the same results. See "Comparison with the reference" for
 | Modes | An exact host wins, then the longest parent domain, an app (name, id, or part of an id), and the global mode. | done | Test, compared |
 | Stop phrase, live | The phrase must be at the end of two live texts in a row, or of one text before 0.4 s of silence. | done | Test, compared |
 | Stop phrase, final | The phrase and the comma or dash before it go away, but only if the live text had it. Case, marks, and apostrophes do not matter. | done | Test, compared |
+| Stop phrase of the user | At least two words and six letters. The settings do not accept a shorter one. | done | Test, compared |
 
 ## Clean-up
 
@@ -75,6 +76,7 @@ random inputs and gave the same results. See "Comparison with the reference" for
 | Feature | How it behaves (short) | State | Checked with |
 | --- | --- | --- | --- |
 | Terms | Up to 500 terms with 16 sounds. Doubles go away. | done | Test, compared |
+| Terms and replacements | Each term is also a rule for the text. If the user has the same rule, it goes away when the terms change. | done | Test; 5 recordings with and without rules and terms: the same texts as Hex 4 |
 | CSV and `.hexwords` | Import and export. The first line of a CSV file can be a header. | done | Test; CSV: compared |
 | Names on the screen | Up to 48 names such as "DotScope", "hex_dsp", and "Parakeet" from the text of the window. | done | Test, compared |
 | Correct names | "dot scope" becomes "DotScope", and "Parakit" becomes "Parakeet". | done | Test, compared |
@@ -93,6 +95,8 @@ a part of this repository.
 | Last pass of the clean-up alone, with texts made for it | 100,000 texts | 525, all in the list below |
 | Whole text pipeline with random settings, modes, and places | 640,000 dictations | 341, all in the list below |
 | Single functions: hosts, modes, stop phrase, CSV, terms, names, corrections | 142,057 calls | 77, all in the list below |
+| Text pipeline against the source of Hex 4 beta.23 | 200,000 dictations | 97, all in the list below |
+| Single functions against beta.23 | 140,000 calls | 94, all in the list below |
 
 ## Speed and memory
 
@@ -103,6 +107,7 @@ On an Apple M5 Pro with macOS 27.3. The clean-up was not measured on macOS 15.
 | Text pipeline, 60 words, settings of a new user | 4.4 µs, 5 allocations |
 | The same with 40 terms, 25 names on the screen, and all steps on | 24 µs, 102 allocations |
 | The same with 500 terms | 48 µs, or 88 µs if all terms start with the same letter |
+| The same with 5,000 replacements and 450 terms, while other programs used all processors | 0.34 to 0.42 ms |
 | Clean-up of 21 words | 2.6 to 3.5 ms, of which 0.06 ms are on the main thread |
 | Clean-up of 63 words, and of 840 words | 4 to 6 ms, and 48 to 85 ms |
 | Load of the clean-up | 31 to 55 ms in the background, 3.7 MB of memory |
@@ -123,7 +128,8 @@ On an Apple M5 Pro with macOS 27.3. The clean-up was not measured on macOS 15.
 - The last pass also changes a time or an address next to a bracket or a quote, as in "at (1430)". It does not change an
   address after "mailto:".
 - A number that does not fit into 64 bits stays in words.
+- A text that ends with a fraction after a word, as in "nine½", gets no period. The reference writes one.
 - The language of a mode counts for the clean-up. The reference reads only the language of the settings.
-- An empty sound in the settings does not hide its term from the speech model. "Σ" and "ς" are one letter there, and "İ" is not
-  equal to "i" in a correction.
+- A term goes to the speech model also if a replacement has the same words, or if one of its sounds is empty. "Σ" and "ς" are
+  one letter there, and "İ" is not equal to "i" in a correction.
 - The model gets each text in its exact length. The reference fills it to 16, 32, 64, … tokens. The texts are the same.

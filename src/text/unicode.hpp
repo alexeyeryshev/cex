@@ -13,6 +13,7 @@ bool     is_alnum(char32_t c);   // A letter or a digit of any script, or a mark
 bool     is_space(char32_t c);   // Also the spaces that are not ASCII.
 char32_t fold_case(char32_t c);  // The same value for "É" and "é", and for the Kelvin sign and "k".
 bool     equal_folded(std::string_view a, std::string_view b);
+std::string folded(std::string_view s);  // The key of a text in a map without case. Equal keys: `equal_folded`.
 // Reads the character before `i` and moves `i` to its start.
 char32_t previous_char(std::string_view s, size_t & i);
 

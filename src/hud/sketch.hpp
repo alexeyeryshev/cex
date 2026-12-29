@@ -38,7 +38,7 @@ inline constexpr Ink kSmoke = ink(0x111114, 0.94f), kPearl = ink(0xdbd4c4), kPea
 
 // One shape for the graphics card. `resources/hud.metal` has the same layout. Colors are multiplied by their alpha.
 struct Shape {
-    enum class Kind : uint32_t { pill, glow, gradient, glass, curve, rim, edge, buttons, text, word, plate };
+    enum class Kind : uint32_t { pill, glow, gradient, glass, curve, rim, edge, island, buttons, text, word, plate };
     Rect                 rect, clip;
     Ink                  fill, line;
     std::array<float, 4> a{}, b{};
@@ -61,11 +61,18 @@ struct GlassLook {
     Ink   rim;
     float width = 0.55f, spread = 4.5f, glow = 0.03f, prism = 0.06f, wash = 0.015f;
 };
-// The light on the edge of the Live Words pill.
+// The light on the edge of a pill.
 struct RimGlow {
-    float angle = 0;             // Where the light is on its way around the pill. 0 is the right end.
-    float dock  = 0;             // 1: it stays at the right end, where the words come in.
+    float angle = 0;             // Where the light is on its way around the pill. 0 is its home: the right end of the Live Words pill, where the
+    float dock  = 0;             // words come in, or the left end of an island. 1: it stays at home.
     float voice = 0, onset = 0;  // The voice, and the start of each syllable.
+    bool  operator==(const RimGlow &) const = default;
+};
+// The light on the edge of a glass island. Clear glass shows where the colors are weak.
+struct IslandGlow {
+    RimGlow light;                          // Of the red light.
+    float   red = 0, amber = 0, green = 0;  // The strength of each color.
+    bool    operator==(const IslandGlow &) const = default;
 };
 // The light on the two buttons at the ends of the pill.
 struct ButtonGlow {
@@ -100,6 +107,7 @@ class Sketch {
     void curve(Point from, Point control, Point to, float half_width, Ink light);
     void rim(Rect r, Rim material, const RimGlow & glow, const ButtonGlow & buttons);
     void edge(Rect r, float voice);  // The quiet edge of the waveform pill on native glass.
+    void island(Rect r, float radius, const IslandGlow & glow);
     void buttons(Rect r, const ButtonGlow & glow);
     void text(Rect box, std::string text, const ui::Font & font, Ink ink, ui::Align align = ui::Align::left);
     void word(Rect box, std::string text, const ui::Font & font, Ink ink, const Lens & lens);

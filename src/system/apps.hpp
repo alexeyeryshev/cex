@@ -3,6 +3,8 @@
 #include "../base/core.hpp"
 #include "../base/signal.hpp"
 
+#include <span>
+
 namespace cex {
 
 struct AppInfo {
@@ -13,6 +15,9 @@ struct AppInfo {
 AppInfo              front_app();
 bool                 activate_app(const std::string & bundle_id);
 std::vector<AppInfo> running_apps();  // Apps with a Dock icon.
+// The first of these apps that runs, also without a Dock icon.
+std::optional<AppInfo> running_app(std::span<const std::string_view> bundle_ids);
+void                   quit_app(int pid);  // As "Quit" in the menu of the app, so the app can ask the user, or refuse.
 // "Chrome" for com.google.Chrome. If the app is not on this Mac, the last part of the id: "Notes" for com.example.notes.
 std::string          app_name(const std::string & bundle_id);
 // Tells who is in front after each change.

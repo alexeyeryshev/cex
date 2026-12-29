@@ -2,7 +2,7 @@
  "rust": {
   "bundle_mb": 123.045882,
   "code_mb": 120.011328,
-  "dmg_mb": 37.106228,
+  "dmg_mb": 36.947605,
   "zip_mb": 48.929786,
   "system_libraries": 71,
   "libraries": [
@@ -80,10 +80,10 @@
   ]
  },
  "blood": {
-  "bundle_mb": 25.66306,
-  "code_mb": 16.84768,
-  "dmg_mb": 10.436383,
-  "zip_mb": 13.360562,
+  "bundle_mb": 25.914445,
+  "code_mb": 17.131344,
+  "dmg_mb": 10.573226,
+  "zip_mb": 13.534397,
   "system_libraries": 32,
   "libraries": [
    "/System/Library/Frameworks/AVFAudio.framework/Versions/A/AVFAudio",
@@ -121,11 +121,11 @@
   ]
  },
  "cex": {
-  "bundle_mb": 15.624452,
-  "code_mb": 10.08528,
-  "dmg_mb": 5.410866,
-  "zip_mb": 7.180521,
-  "system_libraries": 33,
+  "bundle_mb": 16.457357,
+  "code_mb": 10.6324,
+  "dmg_mb": 5.91104,
+  "zip_mb": 7.708978,
+  "system_libraries": 34,
   "libraries": [
    "/System/Library/Frameworks/AVFAudio.framework/Versions/A/AVFAudio",
    "/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation",
@@ -148,6 +148,7 @@
    "/System/Library/Frameworks/ImageIO.framework/Versions/A/ImageIO",
    "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/JavaScriptCore",
    "/System/Library/Frameworks/Metal.framework/Versions/A/Metal",
+   "/System/Library/Frameworks/NaturalLanguage.framework/Versions/A/NaturalLanguage",
    "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore",
    "/System/Library/Frameworks/ScreenCaptureKit.framework/Versions/A/ScreenCaptureKit",
    "/System/Library/Frameworks/Security.framework/Versions/A/Security",

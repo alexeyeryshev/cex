@@ -8,6 +8,8 @@
 #include "catalog.hpp"
 #include "download.hpp"
 
+#include <functional>
+
 namespace cex {
 
 // A model on this Mac.
@@ -17,6 +19,7 @@ struct Model {
     uint64_t    bytes    = 0;
     bool        streams  = false;
     bool        verified = false;  // Someone compared the checksum of the file.
+    bool        ours     = false;  // A download of Cex. Cex never deletes another file.
     bool        operator==(const Model &) const = default;
 };
 ModelFamily family_of(std::string_view architecture, std::string_view file);
@@ -44,6 +47,11 @@ class Models : NoCopy {
     void                        select(const Model & model);
     void                        refresh();  // Looks at the folders again.
 
+    // False for the selected model, for the target of a running download, and for a file that Cex did not download.
+    [[nodiscard]] bool can_remove(const Model & model) const;
+    // `trash` moves the file to the Trash. The list changes, so `model` ends here.
+    Result<> remove(const Model & model, const std::function<Result<>(const std::string & path)> & trash);
+
     // The folder of the clean-up model, or empty.
     [[nodiscard]] std::string cleanup_folder() const;
 
@@ -58,6 +66,7 @@ class Models : NoCopy {
 
   private:
     [[nodiscard]] std::vector<Model> scan() const;
+    [[nodiscard]] bool               is_ours(const std::string & path) const;
 
     SettingsStore &               settings_;
     Places                        places_;

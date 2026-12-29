@@ -19,7 +19,8 @@ App::App(Process & process, Commands & commands, AppOptions options)
                    .screen             = screen_,
                    .activity           = [this] { return keys_in_.activity(); },
                    .microphone_access  = [this] { return permissions_[Permission::microphone]; },
-                   .ask_for_microphone = [this] { permissions_.request(Permission::microphone); } }),
+                   .ask_for_microphone = [this] { permissions_.request(Permission::microphone); },
+                   .away               = [this] { return presence_.away(); } }),
       files_(speech_, models_,
              { .load_model = [this] { files_model_ = keeper_.use(); },
                .options    = [this] { return keeper_.options(); } }),
@@ -28,10 +29,10 @@ App::App(Process & process, Commands & commands, AppOptions options)
                               .close_drawing = [this] { movie_ink_.close(); } }),
       router_({ .folder = [this] { return captures_.store.root() + "/annotation-router"; }, .read = annotate::read_parcel }),
       meetings_(settings_, system_meeting_host(microphone_, speech_, [this] { meeting_model_ = keeper_.use(); }, [this] { return keeper_.options(); })),
-      calls_(settings_, meetings_, { .calendar_allowed = [this] { return permissions_.granted(Permission::calendar); } }),
+      calls_(settings_, meetings_, { .calendar_allowed = [this] { return permissions_.granted(Permission::calendar); }, .sound_allowed = [this] { return permissions_.granted(Permission::system_audio); } }),
       hud_(settings_, [this] { return can_stream(models_, *settings_); }),
       picker_(history_, picker_hooks()),
-      updater_(settings_, { .idle = [this] { return !busy() && !meetings_.current() && !files_.working(); }, .quit = [this] { process_.quit(); } }),
+      updater_(settings_, { .idle = [this] { return !busy() && captures_.phase() == Captures::Phase::idle && !meetings_.current() && !files_.working(); }, .quit = [this] { process_.quit(); } }),
       window_(settings_, editor_, main_actions()) {
     connect_voice();
     connect_shortcuts();
@@ -45,10 +46,11 @@ App::App(Process & process, Commands & commands, AppOptions options)
     when(permissions_.changed, [this](Permission p) {
         if (p == Permission::microphone) dictation_.open_microphone();
         if (p == Permission::accessibility || p == Permission::input_monitoring) start_shortcuts();
-        if (p == Permission::calendar) calls_.update();
+        if (p == Permission::calendar || p == Permission::system_audio) calls_.update();
         window_.refresh();
         guide_.refresh();
     });
+    when(presence_.changed, [this] { dictation_.open_microphone(); });
     when(settings_.changed, [this](const Settings & before) {
         if (settings_->history_retention != before.history_retention) prune_history();
         if (settings_->app_icon != before.app_icon) show_in_dock(settings_->app_icon);
@@ -65,7 +67,7 @@ App::App(Process & process, Commands & commands, AppOptions options)
 
     prune_history();
     update_local_api();
-    if (!options_.no_model) keeper_.start();
+    if (!options_.no_model) keeper_.start(), meetings_.recover();
     update_dock_icon();
     open_first_window();
 }
@@ -79,7 +81,7 @@ void App::open_first_window() {
     if (first) (void)settings_.update([](Settings & s) { s.first_launch_done = true; });
 }
 
-// Deletes the dictations that are older than the user wants.
+// Deletes the dictations that are older than the user wants. The History page shows an error.
 void App::prune_history() {
     pruned_ = Clock::now();
     if (const auto limit = cutoff(settings_->history_retention, now_ms())) (void)history_.remove_before(*limit);
@@ -88,7 +90,11 @@ void App::prune_history() {
 // Without a Dock icon, macOS does not show the menus of the app. So the app has one while its window is open.
 void App::update_dock_icon(bool opening) {
     const bool visible = opening || settings_->show_dock_icon || window_.tab() || guide_.is_open();
-    if (visible && !process_.dock_icon()) show_in_dock(settings_->app_icon);
+    if (visible && !process_.dock_icon()) {
+        // macOS makes the icon a moment later, with the picture of the bundle, and it can lose what it gets before that. So it gets the picture again.
+        show_in_dock(settings_->app_icon);
+        dock_timer_ = Timer::once(500ms, [this] { show_in_dock(settings_->app_icon); }, 100ms);
+    }
     process_.set_dock_icon(visible);
 }
 

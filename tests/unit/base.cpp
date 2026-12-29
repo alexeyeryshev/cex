@@ -4,6 +4,8 @@
 #include "base/signal.hpp"
 #include "check.hpp"
 
+#include <thread>
+
 namespace cex {
 
 namespace {
@@ -51,6 +53,28 @@ TEST("coroutines, queues, and timers") {
     start(steps(queue, done));
     CHECK(run_until([&] { return done && ticks == 3; }));
     CHECK(!t);
+}
+TEST("a value that arrives later") {
+    std::string got;
+    const auto  wait = [&](const Later<int> & value, char name, Fn<void()> then = [] {}) {
+        start([](Later<int> v, char n, std::string & to, Fn<void()> f) -> Task<> {
+            to += std::format("{}{} ", n, co_await v);
+            f();
+        }(value, name, got, std::move(then)));
+    };
+    const Later<int> now;
+    now.set(1), now.set(2);  // The first value counts.
+    wait(now, 'a');
+    CHECK_EQ(got, "a1 ");
+    auto later = std::make_unique<Later<int>>();
+    wait(*later, 'b', [&] { later.reset(); });  // The object that has the value can end before the next one continues.
+    wait(*later, 'c');
+    later->set(3);
+    CHECK_EQ(got, "a1 b3 c3 ");
+    const Later<int> sent;
+    wait(sent, 'd');
+    std::thread([sent] { sent.send(4); }).join();
+    CHECK(!got.contains('d') && run_until([&] { return got.ends_with("d4 "); }));
 }
 TEST("signals and functions") {
     Signal<int> s;
@@ -102,6 +126,19 @@ TEST("text") {
     CHECK_EQ(cut("aé", 2), "a");
     CHECK(valid_utf8("é") && !valid_utf8("\xff") && repair_utf8("a\xff") == "a\uFFFD");
     CHECK(parse_number<int>("12") == 12 && !parse_number<int>("12x") && !parse_number<int>(""));
+}
+TEST("emoji in the search text") {
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        { "hello 🥹", " hello 🥹 " }, { "hello🥹🥹world", " hello 🥹🥹 world " }, { "🫠", " 🫠 " },  // Newer than Unicode 6.1.
+        { "hello 😀 world", " hello world " }, { "😀", "" }, { "Привет, ☕ мир", " привет мир " },
+    };
+    for (const auto & [text, folded] : cases) CHECK_EQ(fold(text), folded);
+}
+TEST("numbers that a person types") {
+    const std::pair<std::string_view, std::optional<int>> whole[] = { { "5", 5 }, { "+5", 5 }, { "-5", -5 }, { "0005", 5 }, { " 5", {} }, { "+ 5", {} }, { "+-5", {} }, { "++5", {} }, { "+", {} }, { "", {} }, { "5x", {} }, { "5.0", {} }, { "99999999999", {} } };
+    for (const auto & [text, value] : whole) CHECK(parse_typed<int>(text) == value);
+    const std::pair<std::string_view, std::optional<double>> real[] = { { "28.9", 28.9 }, { "-0.5", -0.5 }, { ".5", 0.5 }, { "7", 7 }, { "1e3", {} }, { "+1", {} }, { "0x1", {} }, { "inf", {} }, { "nan", {} }, { " 1", {} }, { "1.2.3", {} }, { "-", {} }, { "", {} } };
+    for (const auto & [text, value] : real) CHECK(parse_decimal(text) == value);
 }
 TEST("time") {
     CHECK_EQ(duration_label(18'400), "0:18");

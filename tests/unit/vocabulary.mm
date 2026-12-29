@@ -217,6 +217,60 @@ TEST("vocabulary: terms") {
     CHECK(p.note() == "Could not save vocabulary terms." && p.settings->vocabulary.size() == kMaxTerms);
 }
 
+TEST("vocabulary: the replacements tell about the rules of the terms") {
+    Page p([](Settings & s) {
+        s.vocabulary   = { { "Anomaly Co", { "anomaly company", "a nomaly" } } };
+        s.replacements = { { "web kit", "WebKit" }, { "ANOMALY company", "AC" } };
+    });
+    const auto link = [&] { return p.stage.find("View Terms") ? p.stage.find("View Terms")->value : ""; };
+    CHECK_EQ(link(), "2 more from Terms");  // The rule of the user is stronger than the third one.
+
+    // The list does not show these rules, so the note tells where they are.
+    p.add("A Nomaly", "x");
+    CHECK(p.note() == "That phrase is already managed in Terms. Edit it there or use another phrase." && p.fields() == "A Nomaly|x");
+    p.escape();
+    p.click("web kit");
+    p.stage.type("anomaly co");
+    p.enter();
+    CHECK(p.note().starts_with("That phrase is already managed in Terms.") && p.settings->replacements[0].find == "web kit");
+    p.click("View Terms");
+    CHECK_EQ(p.note(), "Save or cancel the current edit first.");
+    p.escape();
+    p.click("AC");  // A rule can keep a phrase that it has already.
+    p.stage.type("ACo");
+    p.enter();
+    CHECK(p.settings->replacements[1].with == "ACo" && p.settings->replacements[1].find == "ANOMALY company");
+
+    for (size_t i = 2; i-- > 0;) p.click("Delete", i);
+    CHECK(link() == "3 rules from Terms" && p.note() == "Set how a name or phrase should be spelled.");
+    p.click("Snippets");
+    CHECK_EQ(link(), "");
+    p.click("Replacements");
+    p.click("View Terms");
+    CHECK(link().empty() && p.stage.find("Anomaly Co") && p.fields() == "|");
+    p.click("Anomaly Co");
+    p.stage.key(key::tab);
+    p.stage.type("");
+    p.enter();
+    p.click("Replacements");
+    CHECK_EQ(link(), "1 rule from Terms");
+    (void) p.settings.update([](Settings & s) { s.vocabulary.clear(); });  // For example from the command line.
+    p.stage.advance(0.01);
+    CHECK_EQ(link(), "");
+}
+TEST("vocabulary: a term takes the rules that do the same") {
+    const TempFolder dir;
+    (void) write_file(dir / "in.csv", "term,sounds_like\nWebKit,web kit\n");
+    Page p(rules("open code=>OpenCode; opencode=>opencode-cli; web kit=>WebKit; ~webkit=>WebKit"), { .open = [&](const FilePanel &) { return dir / "in.csv"; } });
+    p.click("Terms");
+    p.add("OpenCode", "open code, open cod");
+    CHECK_EQ(p.rules(), "opencode=>opencode-cli; web kit=>WebKit; ~webkit=>WebKit");
+    p.click("Import");
+    CHECK(p.later("Processed 1 term(s) (1 new, 2 total)"));
+    CHECK_EQ(p.rules(), "opencode=>opencode-cli; ~webkit=>WebKit");
+    p.click("Replacements");
+    CHECK_EQ(p.stage.find("View Terms")->value, "3 more from Terms");
+}
 TEST("vocabulary: files") {
     const TempFolder dir;
     std::string      path;

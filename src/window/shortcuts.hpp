@@ -5,12 +5,10 @@
 //   editor.text(Slot::paste_last);          // "Tap ⌥ ⇧ V", "Esc", or "Not set".
 #pragma once
 #include "../input/shortcuts.hpp"
-#include "../store/settings.hpp"
+#include "../store/shortcuts.hpp"
 #include "../ui/ui.hpp"
 
 namespace cex {
-
-enum class Slot : uint8_t { dictation, paste_last, cancel, area, window, screen, text, record, annotate };
 
 class ShortcutEditor : NoCopy {
   public:
@@ -18,7 +16,7 @@ class ShortcutEditor : NoCopy {
 
     void record(Slot slot);
     void stop();            // Ends the recording without a change, and removes the note.
-    void clear(Slot slot);  // The slot has no shortcut.
+    void clear(Slot slot);  // The slot has no shortcut. An extra shortcut of the dictation goes away.
     void reset(Slot slot);  // The slot has the default shortcut.
     void toggle_pause() { shortcuts_.toggle_pause(); }  // In a pause, the app ignores all shortcuts.
     [[nodiscard]] bool paused() const { return shortcuts_.paused(); }

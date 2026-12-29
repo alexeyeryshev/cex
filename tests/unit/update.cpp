@@ -576,6 +576,7 @@ TEST("the updater finds, installs, and starts a new version") {
     r.updater->press();  // Nothing happens.
     r.updater->work_ended();
     CHECK(r.updater->state().phase == UpdateState::waiting);
+    CHECK(!run_until([&] { return r.updater->state().phase != UpdateState::waiting; }, 1.3));
     r.idle = true;
     r.updater->work_ended();
     CHECK(r.updater->state().phase == UpdateState::installing);
@@ -584,6 +585,19 @@ TEST("the updater finds, installs, and starts a new version") {
     CHECK_EQ(version_of(r.installed), "2.0.0");
     CHECK_EQ(r.folders(), 1u);
     CHECK_EQ(r.server.requests.size(), 4u);
+}
+
+TEST("a waiting update starts when the app is idle, also if nobody tells the updater") {
+    Running r;
+    r.open();
+    r.offer("2.0.0", r.archive);
+    r.press(UpdateState::available);
+    r.press(UpdateState::ready);
+    r.idle = false;
+    r.press(UpdateState::waiting);
+    r.idle = true;
+    CHECK(run_until([&] { return r.quits == 1; }, 20));
+    CHECK_EQ(version_of(r.installed), "2.0.0");
 }
 
 TEST("a normal quit installs a version that is ready") {

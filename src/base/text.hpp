@@ -20,6 +20,7 @@ constexpr std::string_view trim(std::string_view s) {
     while (!s.empty() && is_space(s.back())) s.remove_suffix(1);
     return s;
 }
+std::string_view trim_end(std::string_view s, std::u32string_view unwanted);  // Removes these characters at the end.
 constexpr bool equal_ascii(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
@@ -70,6 +71,9 @@ template <class T> std::optional<T> parse_number(std::string_view s) {
     const auto r = std::from_chars(s.data(), s.data() + s.size(), value);
     return r.ec == std::errc{} && r.ptr == s.data() + s.size() && !s.empty() ? std::optional(value) : std::nullopt;
 }
+// A number that a person types, also with a plus sign: "+5".
+template <class T> std::optional<T> parse_typed(std::string_view s) { return parse_number<T>(s.size() > 1 && s[0] == '+' && is_digit(s[1]) ? s.substr(1) : s); }
 std::optional<double> parse_double(std::string_view s);
+std::optional<double> parse_decimal(std::string_view s);  // "-0.5", but not "1e3", "+1", "0x1", or "inf".
 
 }  // namespace cex

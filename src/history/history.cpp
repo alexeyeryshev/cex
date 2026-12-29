@@ -89,6 +89,7 @@ void HistoryPane::load() {
     auto now = store_.open();
     history_ = now ? std::move(*now) : History();
     if (!now) note_ = now.error().message;
+    if (auto problem = store_.take_problem(); !problem.empty()) note_ = std::move(problem);
     const auto old = store_.unreadable();
     unreadable_    = old.empty() ? "" : old.back().name;
     rows_           = history_.places(query_);
@@ -370,7 +371,7 @@ void HistoryPane::buttons(Ui & ui, const Entry & e, Rect at, float step) {
     };
     if (button("trash", "Delete", t.text2)) remove(e);
     if (button(copied ? "checkmark" : "doc.on.doc", "Copy", copied ? t.ok : t.text2)) copy(ui, e);
-    if (sound && button(plays ? "stop.fill" : "play.fill", plays ? "Stop" : "Play", plays ? t.accent : t.text2)) play(e);
+    if (sound && button(plays ? "stop.fill" : "play.fill", plays ? "Stop" : "Play", plays ? t.link() : t.text2)) play(e);
     if (e.can_undo()) {
         if (button("arrow.uturn.backward", "Undo", t.text2)) undo(e);
     } else if (sound && button("arrow.clockwise", "Transcribe again", t.text2)) {
@@ -384,7 +385,8 @@ void HistoryPane::details(Ui & ui, Rect r, const Entry & e) {
     const Theme &     t    = ui.theme();
     const auto        why  = gone(e);
     const std::string when = age(e.created_ms, now_ms());
-    ui.canvas().text({ r.x, r.y, r.w - 116, 23 }, why.empty() ? "Dictation" : why, { .size = size::title, .weight = Weight::semibold }, why.empty() ? t.text : t.warning);
+    if (why.empty()) ui.title({ r.x, r.y, r.w - 116, 23 }, "Dictation");
+    else ui.canvas().text({ r.x, r.y, r.w - 116, 23 }, why, { .size = size::title, .weight = Weight::semibold }, t.warning);
     ui.canvas().text({ r.x, r.y + 24, r.w - 116, 16 }, when.empty() ? app(e.app) : when, kSub, t.text2);
     buttons(ui, e, { r.right() - 19, r.y - 0.5f, size::icon_hit, size::icon_hit }, size::icon_hit + 4);
     r.cut_top(54);
@@ -450,8 +452,8 @@ void HistoryPane::empty(Ui & ui, Rect r) {
     r = r.moved(0, import ? -8 : 12);
     if (!none) return ui.empty_state(r, "magnifyingglass", "No matches", "Check the spelling or try a different search.");
     ui.empty_state(r, "waveform", "No transcripts yet", settings_->hotkey.label() + " in any app.");
-    const float w = Ui::button_width("Import from Hex 3") + 12;
-    if (!import || !ui.button({ r.center().x - w / 2, r.center().y + 56, w, size::control_h }, "Import from Hex 3")) return;
+    const float w = Ui::button_width("Import from Hex") + 12;
+    if (!import || !ui.button({ r.center().x - w / 2, r.center().y + 56, w, size::control_h }, "Import from Hex")) return;
     actions_.import_hex([this, alive = alive_.weak()](const std::string & note) {
         if (!alive.expired()) refresh(), say(note);
     });
@@ -477,7 +479,9 @@ void HistoryPane::bar(Ui & ui, Rect r) {
     if (const auto i = ui.segments({ line.x + 38, line.y, Ui::segments_width(kKeep), line.h }, kKeep, static_cast<int>(settings_->history_retention), "Keep"))
         if (const auto saved = settings_.update([&](Settings & s) { s.history_retention = static_cast<Retention>(*i); }); !saved) say(saved.error().message);
     if (files_.working() && ui.button(cut_button(info, Ui::button_width("Cancel"), 20), "Cancel")) files_.cancel();
-    c.text(info, status(), { .size = size::micro, .digits = true }, t.text2);
+    const std::string now = status();
+    if (!now.empty()) ui.touch(info, { .label = now, .role = "text", .enabled = false });  // Only for VoiceOver.
+    c.text(info, now, { .size = size::micro, .digits = true }, t.text2);
 }
 
 }  // namespace cex

@@ -14,6 +14,10 @@ namespace cex::ui {
 
 using View = Fn<void(Ui &)>;
 
+// For `WindowOptions::above`: above the menus, the tooltips, and the status panels of other apps, but below the tools for accessibility. The drawing of
+// a capture adds 8, the bar of a recording 10, and the island of an annotation 12.
+inline constexpr int kAboveMenus = 975;
+
 struct WindowOptions {
     enum class Kind : uint8_t {
         standard,  // A normal window with a title bar that the view draws behind.

@@ -8,6 +8,7 @@ namespace cex {
 class TrackWriter {
   public:
     static Result<TrackWriter> create(const std::string & path);
+    static Result<TrackWriter> open(const std::string & path);  // After a crash. The size of the file counts, not its header.
 
     Result<>                                 add(std::span<const float> pcm);
     Result<>                                 skip(int64_t samples);

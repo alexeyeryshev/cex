@@ -82,7 +82,7 @@ bool Card::option(std::string_view title, std::string_view detail, bool selected
     const Theme & t = ui.theme();
     const Touch   touch = ui.touch(r, { .label = title, .value = selected ? "1" : "0", .role = check ? "switch" : "tab", .enabled = enabled }, here);
     ui.hover_pill(r, touch);
-    if (selected) ui.canvas().symbol({ r.x + size::row_pad + 1, r.center().y - 6.5f, 13, 13 }, "checkmark", size::sub, t.accent, Weight::medium);
+    if (selected) ui.canvas().symbol({ r.x + size::row_pad + 1, r.center().y - 6.5f, 13, 13 }, "checkmark", size::sub, t.link(), Weight::medium);
     Rect        in = r.inset(size::row_pad, 0);
     in.cut_left(size::row_icon);
     const Font  small{ .size = size::caption };
@@ -94,7 +94,7 @@ bool Card::option(std::string_view title, std::string_view detail, bool selected
 void Column::section(std::string_view title) {
     if (!std::exchange(first_, false)) gap(size::section_gap);
     else gap(20);
-    ui.canvas().text({ area_.x + size::row_pad, y_ - 24.5f, area_.w / 2, 20 }, title, { .size = size::body, .weight = Weight::semibold }, ui.theme().text2);
+    ui.title({ area_.x + size::row_pad, y_ - 24.5f, area_.w / 2, 20 }, title, { .size = size::body, .quiet = true });
 }
 void Column::card(const Fn<void(Card &)> & rows, Here here) {
     first_         = false;
@@ -115,17 +115,21 @@ std::optional<int> Column::banners(std::span<const Banner> rows, Here here) {
     if (rows.empty()) return {};
     first_ = false;
     std::optional<int> clicked;
-    const Theme &      t = ui.theme();
-    ui.canvas().box({ area_.x, y_, area_.w, 56 * static_cast<float>(rows.size()) }, t.warning_surface, { t.warning_rim }, size::card_radius);
+    const Theme &      t      = ui.theme();
+    const auto         detail = [&](const Banner & b) {  // In a narrow window, it can need two lines.
+        return TextBlock(b.detail, { .size = size::micro }, t.text2, area_.w - 2 * size::row_pad - Ui::button_width(b.action) - 42, 15, 2);
+    };
+    const auto height = [&](const Banner & b) { return 41 + detail(b).size().h; };
+    ui.canvas().box({ area_.x, y_, area_.w, std::ranges::fold_left(rows | std::views::transform(height), 0.f, std::plus{}) }, t.warning_surface, { t.warning_rim }, size::card_radius);
     for (int i = 0; const Banner & b : rows) {
-        const Rect  r = next(56);
-        const float w = Ui::button_width(b.action), top = r.y + (r.h - 33) / 2;
+        const Rect  r = next(height(b));
+        const float w = Ui::button_width(b.action), top = r.y + 11.5f;
         if (i) ui.canvas().hairline(r.x + 1, r.y, r.w - 2, t.warning_rim);
         Rect in = r.inset(size::row_pad, 0);
         if (ui.button(in.cut_right(w).at_right({ w, size::control_h }), b.action, { .tone = Tone::on_card }, here)) clicked = i;
         ui.canvas().symbol(in.cut_left(30).at_left({ 18, 18 }), b.symbol, size::title, t.warning, Weight::medium);
         ui.canvas().text({ in.x, top, in.w - 12, 18 }, b.title, { .size = size::body, .weight = Weight::semibold }, t.text);
-        ui.canvas().text({ in.x, top + 18, in.w - 12, 15 }, b.detail, { .size = size::micro }, t.text2);
+        ui.canvas().text({ in.x, top + 18 }, detail(b));
         ++i;
     }
     gap(16);
@@ -139,7 +143,7 @@ Rect page_column(Rect page, float widest) {
 }
 Rect page_header(Ui & ui, Rect page, std::string_view title, float widest) {
     const Rect bar = page_column({ page.x, page.y, page.w, size::header }, widest);
-    ui.canvas().text({ bar.x, bar.y, std::min(210.f, bar.w), bar.h + 1 }, title, { .size = size::title, .weight = Weight::semibold }, ui.theme().text);
+    ui.title({ bar.x, bar.y, std::min(210.f, bar.w), bar.h + 1 }, title);
     ui.canvas().hairline(page.x + 0.5f, page.y + size::header, page.w - 1, ui.theme().divider);
     return { bar.x + 210, bar.y, std::max(bar.w - 210, 0.f), bar.h };
 }

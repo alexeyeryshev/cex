@@ -21,6 +21,7 @@ constexpr Row kDictation[] = {
     { "tray.and.arrow.down", "Keep cancelled words", "Save partial text from cancelled dictations to History", &Settings::keep_cancelled_words },
     { "memorychip", "Unload model when idle", "Free the speech model from memory until the next dictation", &Settings::unload_idle },
     { "menubar.rectangle", "Hide menu bar icon", "Shortcuts keep working; open Cex again for Settings", &Settings::hide_menu_bar_icon },
+    { "arrow.up.and.down", "HUD height", "Choose how high the dictation HUD sits above the Dock when at the bottom", &Settings::labs_hud_height },
 };
 constexpr Row kSpeech[] = {
     { "text.alignleft", "Spoken formatting", "Apply spoken line breaks & quotes even when Voice Commands are off", &Settings::spoken_formatting_enabled },
@@ -40,10 +41,13 @@ constexpr Row kOther[] = {
     { "rectangle.stack.badge.minus", "Auto-close quick access cards", "Dismiss floating capture cards after opening or copying", &Settings::screenshot_auto_close },
     { "trash", "Confirm quick access delete", "Require a second click within 4 s before trashing a card", &Settings::confirm_quick_access_delete },
 };
+constexpr Row kPrograms[] = {
+    { "network", "Local API", "Let programs on this Mac read dictations and control Cex with a secret token", &Settings::local_api_enabled },
+};
 constexpr struct {
     std::string_view     title;
     std::span<const Row> rows;
-} kSections[] = { { "Dictation & Clipboard", kDictation }, { "Speech & Text", kSpeech }, { "History, Meetings & Captures", kOther } };
+} kSections[] = { { "Dictation & Clipboard", kDictation }, { "Speech & Text", kSpeech }, { "History, Meetings & Captures", kOther }, { "Other Programs", kPrograms } };
 
 constexpr int              kMinutes[]     = { 5, 15, 30, 60 };
 constexpr std::string_view kStopPhrases[] = { "stop dictation", "end dictation", "over and out", "done dictating" };
@@ -58,8 +62,10 @@ std::string clean(std::string_view text, size_t max_bytes) {
 
 std::vector<Findable> LabsPane::findable() const {
     return { { .title = "Hide menu bar icon", .symbol = "menubar.rectangle", .keywords = "menu bar status item hide icon background" },
+             { .title = "HUD height", .symbol = "arrow.up.and.down", .keywords = "dock bottom gap pill position offset lower raise" },
              { .title = "Spoken Symbols", .symbol = "number", .keywords = "speech text punctuation" },
-             { .title = "Hands-free Stop Phrase", .symbol = "hand.raised", .keywords = "speech text" } };
+             { .title = "Hands-free Stop Phrase", .symbol = "hand.raised", .keywords = "speech text" },
+             { .title = "Local API", .symbol = "network", .keywords = "http server port token program script agent" } };
 }
 
 void LabsPane::change(Ui & ui, const std::function<void(Settings &)> & f) {
@@ -74,6 +80,7 @@ void LabsPane::reset() {
         for (const auto & section : kSections)
             for (const Row & r : section.rows) s.*r.on = fresh.*r.on;
         s.unload_idle_minutes   = fresh.unload_idle_minutes;
+        s.labs_hud_bottom_gap   = fresh.labs_hud_bottom_gap;
         s.stop_phrase_text      = fresh.stop_phrase_text;
         s.signature_text        = fresh.signature_text;
         s.clipboard_phrase_text = fresh.clipboard_phrase_text;
@@ -114,6 +121,7 @@ void LabsPane::more_rows(Card & c, bool Settings::* on) {
         const auto i   = c.choice({ "timer", "Idle timeout", "Unload after this long without dictation" }, { "5m", "15m", "30m", "60m" }, now);
         if (i) change(c.ui, [&](Settings & to) { to.unload_idle_minutes = kMinutes[*i]; });
     }
+    if (on == &Settings::labs_hud_height) gap_row(c);
     if (on == &Settings::stop_phrase_enabled) {
         const float w = std::clamp(Ui::button_width(s.stop_phrase_text), 84.f, 220.f);
         if (c.ui.button(c.plain({ "quote.bubble", "Stop phrase", "Click to cycle preset phrases" }, w).at_right({ w, size::control_h }), s.stop_phrase_text)) {
@@ -125,6 +133,37 @@ void LabsPane::more_rows(Card & c, bool Settings::* on) {
     if (on == &Settings::signature_enabled) field(c, { "pencil", "Signature text", "Single line, up to 200 bytes" }, "e.g. Thanks!", signature_, &Settings::signature_text, 200);
     if (on == &Settings::clipboard_phrase_enabled)
         field(c, { "text.quote", "Trigger phrase", "At least two words (e.g. paste clipboard)" }, "paste clipboard", phrase_, &Settings::clipboard_phrase_text, 120);
+}
+
+// A slider, its value, and two buttons for one point. The HUD follows the slider, so each step saves the setting.
+void LabsPane::gap_row(Card & c) {
+    constexpr float kKnob = 14, kButton = 28, kValue = 46;
+    Canvas &        canvas = c.ui.canvas();
+    const Theme &   t      = c.ui.theme();
+    const int       gap    = settings_->labs_hud_bottom_gap;
+
+    const float w  = std::clamp(c.area().w - 310, 96.f, 150.f) + 2 * kButton + kValue + 22;
+    Rect        at = c.plain({ "dock.rectangle", "Height", "Gap above the Dock in points" }, w).at_right({ w, size::control_h });
+    for (const int step : { 1, -1 }) {
+        const int to = std::clamp(gap + step, 0, kMaxHudGap);
+        if (c.ui.button(at.cut_right(kButton), step > 0 ? "+" : "-") && to != gap) change(c.ui, [&](Settings & s) { s.labs_hud_bottom_gap = to; });
+        at.cut_right(step > 0 ? 6 : 8);
+    }
+    const std::string value = std::format("{} pt", gap);
+    canvas.text(at.cut_right(kValue), value, { .size = size::sub, .digits = true }, t.text2, Align::right);
+    at.cut_right(8);
+
+    const Touch touch = c.ui.touch(at.inset(-4), { .label = "Height", .value = value, .role = "slider" });
+    const Rect  track{ at.x + kKnob / 2, at.center().y - 2, at.w - kKnob, 4 };
+    if (c.ui.handling() && touch.press) {
+        const float part = std::clamp((touch.at.x - track.x) / track.w, 0.f, 1.f);
+        note_.clear();
+        (void) settings_.update([&](Settings & s) { s.labs_hud_bottom_gap = static_cast<int>(std::lround(part * kMaxHudGap)); });
+    }
+    const float done = track.w * static_cast<float>(gap) / kMaxHudGap;
+    canvas.fill(track, t.well, 2);
+    canvas.fill(track.at_left({ done, 4 }), t.accent, 2);
+    canvas.box({ at.x + done, at.center().y - kKnob / 2, kKnob, kKnob }, t.knob, { t.card_rim }, kKnob / 2, { gray(0, 0.16f), 4, 1 });
 }
 
 void LabsPane::field(Card & c, const RowText & t, std::string_view placeholder, Draft & draft, std::string Settings::* to, size_t max_bytes) {

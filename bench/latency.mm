@@ -98,7 +98,7 @@ struct Target final : PasteHost {
         if (k == key::v) pasted = Clock::now();
         return app.press(k, held);
     }
-    bool         type(char32_t c) override { return app.type(c); }
+    bool         type(std::string_view text) override { return app.type(text); }
     bool         secure_input() override { return false; }
     AppInfo      front_app() override { return app.app; }
     Subscription on_front_app(Fn<void(const AppInfo &)> f) override { return app.on_front_app(std::move(f)); }
@@ -149,7 +149,7 @@ int measure() {
     Paster                paster(target);
     Screen                screen([](auto, auto) { return std::make_unique<FakeElement>(); });
     Dictation             dictation({ settings, history, microphone, speech, cleanup, keeper, sounds, other_audio, target, paster, screen,
-                                      [n = uint64_t{}] mutable { return n++; }, [] { return Access::granted; }, [] {} });
+                                      [n = uint64_t{}] mutable { return n++; }, [] { return Access::granted; }, [] {}, [] { return false; } });
     keeper.start();
     if (!run_until([&] { return speech.state() == Speech::State::ready && microphone.open(); }, 30)) return std::println(stderr, "the model did not start: {}", speech.error()), 1;
     if (!run_until([&] { return cleanup.ready(); }, 10)) std::println(stderr, "without the clean-up model");

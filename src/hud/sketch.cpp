@@ -35,6 +35,11 @@ void Sketch::rim(Rect r, Rim material, const RimGlow & glow, const ButtonGlow & 
     s.rim     = uint32_t(material);
 }
 void Sketch::edge(Rect r, float voice) { add(Shape::Kind::edge, r).a[0] = voice; }
+void Sketch::island(Rect r, float radius, const IslandGlow & glow) {
+    Shape & s = add(Shape::Kind::island, r);
+    s.a       = { glow.light.angle, glow.light.dock, glow.light.voice, glow.light.onset };
+    s.b       = { radius, glow.red, glow.amber, glow.green };
+}
 void Sketch::buttons(Rect r, const ButtonGlow & glow) { add(Shape::Kind::buttons, r).b = { glow.open, glow.left, glow.right, glow.tilt }; }
 
 void Sketch::text(Rect box, std::string text, const ui::Font & font, Ink ink, ui::Align align) {

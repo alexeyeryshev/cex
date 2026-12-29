@@ -170,9 +170,10 @@ bool contains(std::string_view hay, std::string_view needle) {
     return false;
 }
 
-// ASCII punctuation separates the words of a query, and all words must match.
+// ASCII punctuation separates the words of a query, and all words must match. A word that has only symbols does not count.
 std::vector<std::string> needles(std::string_view query) {
     std::vector<std::string> out;
+    bool                     symbols = false;
     for (size_t i = 0; i < query.size();) {
         const auto word = [&](size_t k) { return is_alnum(query[k]) || query[k] == '_' || static_cast<unsigned char>(query[k]) >= 0x80; };
         if (!word(i)) {
@@ -186,10 +187,11 @@ std::vector<std::string> needles(std::string_view query) {
             f.pop_back();  // Without the last space, the final word matches as a prefix.
             out.push_back(std::move(f));
         } else {
-            out.emplace_back();  // Only symbols: matches nothing.
+            symbols = true;
         }
         i = end;
     }
+    if (out.empty() && symbols) out.emplace_back();  // This matches nothing.
     std::ranges::sort(out, std::greater{}, &std::string::size);  // The longest word rejects fastest.
     return out;
 }
@@ -330,8 +332,14 @@ std::string HistoryStore::recording(const Entry & e) const {
     return info && !info->link && !info->folder ? path : std::string();
 }
 
+void HistoryStore::keep_problem(std::string_view what, const Error * error) {
+    // The page has one line for it. The reason is at the end, so the message keeps only the name of the file.
+    if (error) problem_ = std::format("{}: {}", what, replace_all(error->message, folder_of(path_) + "/", "")), changed();
+    else if (problem_.starts_with(what)) problem_.clear();
+}
 Result<int64_t> HistoryStore::add(const Entry & e, const Fn<void(Entry &)> & accept) {
     auto id = History::append(path_, { &e, 1 }, accept);
+    keep_problem("Could not save transcript to history", id ? nullptr : &id.error());
     if (id) changed();
     return id;
 }
@@ -373,11 +381,11 @@ Result<> HistoryStore::remove(int64_t id) {
     return rewrite([&](Entry & e) { return e.id != id; });
 }
 Result<> HistoryStore::clear() {
-    const auto done = rewrite([](Entry &) { return false; });
+    if (auto done = rewrite([](Entry &) { return false; }); !done) return done;  // The dictations stay, so their recordings stay too.
     remove_unreadable(std::numeric_limits<int64_t>::max());
     for (const FileInfo & f : list_folder(recordings_))
         if (f.name.starts_with("rec-") && !f.folder) remove_file(std::format("{}/{}", recordings_, f.name));
-    return done;
+    return {};
 }
 std::vector<FileInfo> HistoryStore::unreadable() const {
     auto out = list_folder(folder_of(path_));
@@ -390,12 +398,14 @@ void HistoryStore::remove_unreadable(int64_t before_ms) const {
 }
 Result<> HistoryStore::remove_before(int64_t created_ms) {
     remove_unreadable(created_ms);  // The last change of such a file is not older than its entries.
-    // Most calls remove nothing, so look before the rewrite.
-    const auto now = open();
-    if (!now) return std::unexpected(now.error());
-    bool any = false;
-    now->search({}, [&](const Entry & e) { return any = e.created_ms > 0 && e.created_ms < created_ms, !any; });
-    return any ? rewrite([&](Entry & e) { return e.created_ms <= 0 || e.created_ms >= created_ms; }) : Result<>{};
+    auto done = open().and_then([&](const History & now) {
+        // Most calls remove nothing, so look before the rewrite.
+        bool any = false;
+        now.search({}, [&](const Entry & e) { return any = e.created_ms > 0 && e.created_ms < created_ms, !any; });
+        return any ? rewrite([&](Entry & e) { return e.created_ms <= 0 || e.created_ms >= created_ms; }) : Result<>{};
+    });
+    keep_problem("Could not clean up old history", done ? nullptr : &done.error());
+    return done;
 }
 Result<> HistoryStore::forget_recordings(std::span<const std::string> names) {
     if (names.empty()) return {};

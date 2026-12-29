@@ -40,6 +40,7 @@ class MeetingsPane final : public Pane {
     [[nodiscard]] size_t          count() const { return hits_ ? hits_->size() : meetings_.list().size(); }  // Of the rows.
     [[nodiscard]] size_t          row() const;
     [[nodiscard]] bool            needs_setup() const;
+    [[nodiscard]] bool            needs_sound() const;
     [[nodiscard]] bool            copied(const std::string & id, Copy what) const { return copied_ == std::pair(id, what); }
 
     void                      update();
@@ -61,6 +62,8 @@ class MeetingsPane final : public Pane {
     void              settings(ui::Ui & ui, ui::Rect page);
     void              permission(ui::Ui & ui, ui::Rect r, Permission p);
     void              policy(ui::Card & card);
+    void              call_rule(ui::Card & card, const CallRule & rule);
+    void              silence(ui::Ui & ui, ui::Rect & body);
     void              empty(ui::Ui & ui, ui::Rect r);
     void              offer(ui::Ui & ui, ui::Rect r);
     void              list(ui::Ui & ui, ui::Rect r);

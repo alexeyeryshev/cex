@@ -2,6 +2,7 @@
 
 #include "../base/files.hpp"
 #include "../base/log.hpp"
+#include "shortcuts.hpp"
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -10,6 +11,16 @@
 
 namespace cex {
 namespace {
+
+// The extra shortcuts that can work: no two shortcuts of the dictation have the same keys.
+std::vector<Binding> usable(const std::vector<Binding> & extra, const Binding & main) {
+    std::vector<Binding> out;
+    for (const Binding & b : extra) {
+        const auto same = [&](const Binding & other) { return other.conflicts(b); };
+        if (out.size() < kMaxExtraShortcuts && !same(main) && std::ranges::none_of(out, same)) out.push_back(b);
+    }
+    return out;
+}
 
 template <class T> std::string to_text(const T & v) {
     if constexpr (std::same_as<T, bool>) return v ? "1" : "0";
@@ -20,12 +31,25 @@ template <class T> std::string to_text(const T & v) {
     else if constexpr (std::same_as<T, std::optional<Binding>>) return v ? v->text() : "none";
     else if constexpr (std::same_as<T, std::optional<bool>>) return v ? to_text(*v) : "auto";
     else if constexpr (std::same_as<T, std::vector<std::string>>) return join(v, ",");
+    else if constexpr (std::same_as<T, std::vector<Binding>>) return join(v | std::views::transform(&Binding::text), " ");
     else if constexpr (requires { print_rules(v); }) return print_rules(v);
+    else if constexpr (std::same_as<T, std::vector<MeetingApp>>) return join(v | std::views::transform([](const MeetingApp & a) { return std::format("{}|{}|{}", a.key, a.label, name_of(a.policy)); }), ";");
     else return to_json(v);
 }
 
+// The new list replaces the old one. So a text without a rule is a mistake, and not an empty list.
+template <class T> std::optional<T> some_or_none(std::string_view text, T list) { return text.empty() || !list.empty() ? std::optional(std::move(list)) : std::nullopt; }
+template <class T> std::optional<T> list_from_json(std::string_view text) {
+    const auto j = json::parse(text);
+    T          list;
+    const bool complete = j && from_json(*j, list) && list.size() == j->array()->size() && !std::ranges::contains(list, typename T::value_type{});
+    return complete ? std::optional(std::move(list)) : std::nullopt;
+}
+
 template <class T> std::optional<T> from_text(std::string_view raw) {
-    const std::string s = lower_ascii(trim(raw));
+    raw                 = trim(raw);
+    const std::string s = lower_ascii(raw);
+    const bool        none = s.empty() || s == "none" || s == "off" || s == "disabled";
     if constexpr (std::same_as<T, bool>) {
         if (s == "1" || s == "true" || s == "yes" || s == "on") return true;
         if (s == "0" || s == "false" || s == "no" || s == "off") return false;
@@ -41,9 +65,16 @@ template <class T> std::optional<T> from_text(std::string_view raw) {
     } else if constexpr (Textual<T>) {
         return T::parse(raw);
     } else if constexpr (std::same_as<T, std::optional<Binding>>) {
-        if (s.empty() || s == "none" || s == "off" || s == "disabled") return T{};
         const auto b = Binding::parse(raw);
-        return b ? std::optional<T>(b) : std::nullopt;
+        return none || b ? std::optional<T>(b) : std::nullopt;
+    } else if constexpr (std::same_as<T, std::vector<Binding>>) {
+        T out;
+        for (const auto word : none ? std::vector<std::string_view>() : split_words(raw)) {
+            const auto b = Binding::parse(word);
+            if (!b) return {};
+            out.push_back(*b);
+        }
+        return out;
     } else if constexpr (std::same_as<T, std::optional<bool>>) {
         if (s.empty() || s == "auto") return T{};
         const auto b = from_text<bool>(raw);
@@ -54,28 +85,47 @@ template <class T> std::optional<T> from_text(std::string_view raw) {
             if (!trim(part).empty()) out.emplace_back(trim(part));
         return out;
     } else if constexpr (std::same_as<T, std::vector<Replacement>>) {
-        return parse_replacements(raw);
+        return some_or_none(raw, parse_replacements(raw));
     } else if constexpr (std::same_as<T, std::vector<Snippet>>) {
-        return parse_snippets(raw);
+        return some_or_none(raw, parse_snippets(raw));
+    } else if constexpr (std::same_as<T, std::vector<MeetingApp>>) {
+        return raw.starts_with('[') ? list_from_json<T>(raw) : some_or_none(raw, parse_meeting_apps(raw));
     } else {
-        return from_json<T>(raw);
+        return list_from_json<T>(raw);
     }
 }
 
-// " (expected png|jpg)", without the aliases. Empty if the type has no list of values.
-template <class T> std::string expected_text() {
-    if constexpr (std::same_as<T, bool>) {
-        return " (expected true|false)";
-    } else if constexpr (Named<T>) {
-        std::string out;
-        for (const auto & [value, name] : kNames<T>)
-            if (name == name_of(value)) std::format_to(std::back_inserter(out), "{}{}", out.empty() ? "" : "|", name);
-        return std::format(" (expected {})", out);
-    } else if constexpr (std::same_as<T, Binding>) {
-        return " (expected option-auto|option|right-option|both-options|cmd-shift|fn or -tap/-auto/-2x)";
-    } else {
-        return {};
-    }
+// "png|jpg", without the aliases. Empty if the type has no list of values.
+template <class T> std::string values_of() {
+    if constexpr (std::same_as<T, bool>) return "true|false";
+    else if constexpr (std::same_as<T, std::optional<bool>>) return "auto|true|false";
+    else if constexpr (std::same_as<T, std::vector<Replacement>>) return "from=>to;from=>to";
+    else if constexpr (std::same_as<T, std::vector<Snippet>>) return "trigger=>text;trigger=>text";
+    else if constexpr (std::same_as<T, std::vector<MeetingApp>>) return "app|name|policy;app|name|policy";
+    else if constexpr (std::same_as<T, std::vector<std::string>>) return "a list with commas";
+    else if constexpr (detail::kIsVector<T>) return "a JSON list";
+    else if constexpr (Named<T>) return join(kNames<T> | std::views::filter([](const auto & n) { return n.text == name_of(n.value); }) | std::views::transform(&Name<T>::text), "|");
+    else return {};
+}
+
+// The names of Hex 4 that are different here.
+std::string_view own_name(std::string_view key) {
+    key = trim(key);
+    return key == "scope_style" ? "scope" : key == "onboarding_done" ? "first_launch_done" : key;
+}
+
+// Some values have more than one form, and some texts have a limit. Cex stores one form, and it cuts a long text.
+std::string usual_form(std::string_view key, std::string_view text) {
+    std::string s(trim(text));
+    if (key == "model_lang") return lower_ascii(s);
+    if (key == "capture_timer_seconds" && s.starts_with('+')) return s.substr(1);
+    if (key == "unload_idle_minutes") return s == "1h" ? "60" : s.ends_with('m') ? s.substr(0, s.size() - 1) : s;
+    if (key == "signature_text") return std::string(trim(cut(s, kMaxSignature)));
+    if (key != "stop_phrase_text" && key != "clipboard_phrase_text") return s;
+    std::ranges::replace_if(s, [](char c) { return is_space(c); }, ' ');
+    s = trim(cut(s, kMaxPhrase));
+    if (key == "clipboard_phrase_text") s = s.empty() ? Settings{}.clipboard_phrase_text : lower(s);
+    return s;
 }
 
 std::string to_file_text(const Settings & s, const json::Object & unknown) {
@@ -123,27 +173,68 @@ bool detail::script_names(const std::string & s) {
     }));
 }
 
+// A tag has two or three letters for the language, and then maybe parts for the script or the country: "es-419".
+bool detail::language(const std::string & s) {
+    const auto tag  = split(s, '-');
+    const auto fits = [](std::string_view part, size_t longest, auto... is) { return part.size() >= 2 && part.size() <= longest && std::ranges::all_of(part, [&](char c) { return (is(c) || ...); }); };
+    return s == "auto" || (s.size() <= 15 && fits(tag[0], 3, is_alpha) && std::ranges::all_of(tag | std::views::drop(1), [&](auto part) { return fits(part, 8, is_alpha, is_digit); }));
+}
+
 std::optional<std::string> setting_text(const Settings & s, std::string_view key) {
     std::optional<std::string> out;
-    for_each_field<Settings>([&](const auto & f) {
-        if (f.name == key) out = to_text(s.*f.member);
+    for_each_field<Settings>([&, name = own_name(key)](const auto & f) {
+        if (f.name == name) out = to_text(s.*f.member);
     });
     return out;
 }
+
+// The page asks the same question before it stores a shortcut.
+static Result<> set_extra(Settings & s, std::vector<Binding> extra) {
+    if (extra.size() > kMaxExtraShortcuts) return fail("at most {} extra dictation shortcuts", kMaxExtraShortcuts);
+    Settings next                = s;
+    next.extra_dictation_hotkeys = extra;
+    for (size_t i = 0; i < extra.size(); ++i)
+        if (const auto who = taken_by(next, extra[i], extra_slot(i)); !who.empty()) return fail("{} conflicts with {}", extra[i].text(), who);
+    return s.extra_dictation_hotkeys = std::move(extra), Result<>();
+}
 Result<> set_setting(Settings & s, std::string_view key, std::string_view text) {
     Result<> result = fail("there is no setting with the name {}", key);
-    for_each_field<Settings>([&](const auto & f) {
-        if (f.name != key) return;
+    for_each_field<Settings>([&, name = own_name(key)](const auto & f) {
+        if (f.name != name) return;
         using T = std::remove_cvref_t<decltype(s.*f.member)>;
-        auto v  = from_text<T>(text);
-        if (v && (!f.valid || f.valid(*v))) s.*f.member = std::move(*v), result = {};
-        else result = fail("{} does not accept the value \"{}\"{}", key, text, expected_text<T>());
+        auto v  = from_text<T>(usual_form(name, text));
+        // An empty text brings back the shortcut that Cex has at the start, and "none" removes it.
+        if constexpr (std::same_as<T, std::optional<Binding>>)
+            if (trim(text).empty()) v = Settings{}.*f.member;
+        if (!v || (f.valid && !f.valid(*v))) {
+            const auto expected = setting_values(name);
+            result              = fail("{} does not accept the value \"{}\"{}", key, text, expected.empty() ? "" : std::format(" (expected {})", expected));
+        } else if constexpr (std::same_as<T, std::vector<Binding>>) result = set_extra(s, std::move(*v));
+        else s.*f.member = std::move(*v), result = {};
     });
     return result;
 }
 std::vector<std::string> setting_keys() {
     std::vector<std::string> out;
     for_each_field<Settings>([&](const auto & f) { out.emplace_back(f.name); });
+    return out;
+}
+std::string setting_values(std::string_view key) {
+    std::string out;
+    for_each_field<Settings>([&, name = own_name(key)](const auto & f) {
+        if (f.name == name) out = f.expected.empty() ? values_of<std::remove_cvref_t<decltype(std::declval<Settings &>().*f.member)>>() : std::string(f.expected);
+    });
+    return out;
+}
+
+std::vector<MeetingApp> parse_meeting_apps(std::string_view text) {
+    std::vector<MeetingApp> out;
+    for (const auto item : split(text, ';')) {
+        const auto        part   = split(item, '|');
+        const std::string key    = part.size() == 3 ? std::string(trim(part[0])) : "";
+        const auto        policy = key.empty() ? std::nullopt : parse_name<MeetingPolicy>(lower_ascii(trim(part[2])));
+        if (policy && !std::ranges::contains(out, key, &MeetingApp::key)) out.push_back({ key, trim(part[1]).empty() ? key : std::string(trim(part[1])), *policy });
+    }
     return out;
 }
 
@@ -173,6 +264,7 @@ Result<bool> SettingsStore::read() {
     }
     Settings s;
     from_json(*j, s);
+    s.extra_dictation_hotkeys = usable(s.extra_dictation_hotkeys, s.hotkey);
     // A value that Cex does not know, for example from a newer version.
     for (const auto & [name, keep] : { std::pair("history_retention", &Settings::history_retention), std::pair("meetings_retention", &Settings::meetings_retention) }) {
         const json::Value * v = j->find(name);
@@ -202,6 +294,7 @@ Result<> SettingsStore::update(Fn<void(Settings &)> change) {
         if (const auto ok = read(); !ok) return fail("The settings did not change: {}", ok.error().message);
         Settings next = now_;
         change(next);
+        next.extra_dictation_hotkeys = usable(next.extra_dictation_hotkeys, next.hotkey);
         if (next != now_) {
             if (auto written = write_file(path_, to_file_text(next, unknown_)); !written) return written;
             now_ = std::move(next);

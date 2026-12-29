@@ -8,6 +8,7 @@
 #pragma once
 #include "../ui/window.hpp"
 #include "find.hpp"
+#include "grail.hpp"
 #include "shortcuts.hpp"
 
 namespace cex {
@@ -18,7 +19,7 @@ struct MainActions {
     std::function<void(std::vector<std::string>)> transcribe;  // Files that the user dropped on the window.
     std::function<void(std::string_view)>         open_url;
     std::function<void()>                         capture_area, capture_window, record_screen, copy_text, annotate, open_paste_picker, import_hex;
-    std::function<bool()>                         can_import;  // The data of Hex 3 exists.
+    std::function<bool()>                         can_import;  // This Mac has data of Hex 3 or Hex 4.
 };
 using MakePane = Fn<std::unique_ptr<Pane>()>;
 using Pages    = std::array<MakePane, std::size(kTabs)>;
@@ -56,6 +57,7 @@ class MainView : NoCopy {
     std::string                        note_;
     double                             note_end_ = 0;  // 0: the next frame starts the time.
     ui::Image                          icon_;
+    Grail                              grail_;
     std::optional<AppIcon>             icon_of_;
 
     Page & page(Tab tab);

@@ -1,7 +1,9 @@
 #include "commands.hpp"
 
+#include "../asr/piece.hpp"
 #include "../base/clock.hpp"
 #include "../base/files.hpp"
+#include "../store/times.hpp"
 #include "mcp.hpp"
 #include "recording.hpp"
 #include "search.hpp"
@@ -19,9 +21,9 @@ namespace {
 
 // The options, and the value that an option needs.
 constexpr std::pair<std::string_view, std::string_view> kOptions[] = {
-    { "--json", "" },       { "--md", "" },         { "--srt", "" },         { "--vtt", "" },           { "--no-fuzzy", "" },     { "--cpu", "" },
-    { "--no-model", "" },   { "--limit", "N" },     { "--from", "MM:SS" },   { "--to", "MM:SS" },       { "--meeting", "ID" },    { "--system", "WAV" },
-    { "--mic", "WAV" },     { "--title", "TEXT" },  { "--app", "NAME" },     { "--model", "PATH" },     { "--meetings-dir", "PATH" }, { "--export-dir", "PATH" },
+    { "--json", "" },     { "--md", "" },       { "--srt", "" },       { "--vtt", "" },     { "--no-fuzzy", "" },  { "--cpu", "" },     { "--no-model", "" },
+    { "--limit", "N" },   { "--since", "TIME" }, { "--until", "TIME" }, { "--from", "MM:SS" }, { "--to", "MM:SS" },   { "--meeting", "ID" }, { "--system", "WAV" },
+    { "--mic", "WAV" },   { "--title", "TEXT" }, { "--app", "NAME" },   { "--model", "PATH" }, { "--meetings-dir", "PATH" }, { "--export-dir", "PATH" },
 };
 
 struct Call {
@@ -30,6 +32,7 @@ struct Call {
     std::vector<std::string_view>                words;
     size_t                                       limit = 20;
     std::optional<int64_t>                       from, to;
+    MeetingPeriod                                period;
     std::string                                  warnings;
 
     [[nodiscard]] bool             has(std::string_view option) const { return options.contains(option); }
@@ -53,8 +56,14 @@ Result<> parse(Call & c, CommandWords args, bool mcp) {
         c.options[option->first] = option->second.empty() ? "" : args[i];
         if (name == "--md") c.options.erase("--json");
         if (name == "--limit") {
-            c.limit = parse_number<size_t>(args[i]).value_or(0);
+            c.limit = parse_number<size_t>(trim(args[i])).value_or(0);
             if (c.limit < 1 || c.limit > 500) return fail("--limit must be 1..500");
+        }
+        if (name == "--since" || name == "--until") {
+            const bool end  = name == "--until";
+            const auto time = parse_time(args[i], now_ms(), { .local = true, .end = end });
+            if (!time) return fail("invalid {} time '{}' (for example 3d, yesterday, or 2026-12-28)", name, args[i]);
+            (end ? c.period.until : c.period.since) = time;
         }
         if (name == "--from" || name == "--to") {
             const auto time = parse_meeting_time(args[i]);
@@ -67,7 +76,7 @@ Result<> parse(Call & c, CommandWords args, bool mcp) {
 
 std::string line(std::string_view text) { return std::string(trim(text)) + '\n'; }
 
-Output list(Call & c) { return meeting_list(c.program.library, c.has("--json"), c.limit); }
+Output list(Call & c) { return meeting_list(c.program.library, c.has("--json"), c.limit, c.period); }
 
 Output show(Call & c) {
     const auto m = c.meeting();
@@ -104,7 +113,9 @@ Output remove(Call & c) {
 
 Output import_hex(Call & c) {
     if (c.words.empty() && c.program.hex_meetings.empty()) return fail("could not locate Hex data directory; pass a meetings directory path");
-    const auto copied = c.program.library.import_hex(c.words.empty() ? c.program.hex_meetings : std::string(c.words[0]));
+    const auto folder = c.words.empty() ? c.program.hex_meetings : std::string(c.words[0]);
+    if (const auto info = file_info(folder); info && !info->folder) return fail("could not read {}", folder);
+    const auto copied = c.program.library.import_hex(folder);
     if (!copied) return std::unexpected(copied.error());
     for (const auto & w : copied->warnings) c.warnings += std::format("warning: {}\n", w);
     return std::format("imported={} skipped={}\n", copied->imported, copied->skipped);
@@ -119,9 +130,8 @@ Result<AudioReader> open_sound(const std::string & path) {
 // The words of a part. Without a model, its times.
 Result<std::string> recognize(Recognizer * model, const MeetingRecording::Part & part) {
     if (!model) return std::format("{} speech ({}-{}).", part.track == MeetingTrack::microphone ? "Local" : "Remote", meeting_time(part.start_ms), meeting_time(part.end_ms));
-    std::vector<float> pcm = *part.pcm;
-    pcm.resize(std::max<size_t>(pcm.size(), 24'000) + 6'400);  // A short sound, or a sound without silence at the end, gives wrong words.
-    return model->run(pcm, {}, {}).transform([](const Transcript & t) { return t.text; });
+    const auto run = [&](std::span<const float> sound, const SpeechOptions & o) { return model->run(with_silence(sound), o, {}); };
+    return transcribe_piece(*part.pcm, 0, {}, run).transform([](const Transcript & t) { return t.text; });
 }
 
 Output transcribe(Call & c, bool imported) {
@@ -217,11 +227,25 @@ CommandResult meetings_command(MeetingProgram program, CommandWords args) {
     return text ? CommandResult{ 0, *text, c.warnings } : CommandResult{ 1, "", c.warnings + std::format("error: {}\n", text.error().message) };
 }
 
-std::string meeting_list(const MeetingLibrary & library, bool json, size_t limit) {
-    const auto    all = library.list();
+Result<std::string> read_meetings(const MeetingLibrary & library, std::string_view request, bool names) {
+    constexpr std::string_view kJson = "--json";
+    request         = trim(request);
+    const auto verb = request.substr(0, request.find(' '));
+    auto       rest = trim(request.substr(verb.size()));
+    const bool json = rest == kJson || rest.ends_with(" --json");
+    if (json) rest = trim(rest.substr(0, rest.size() - kJson.size()));
+    if (verb == "list" && rest.empty()) return meeting_list(library, json, 50);
+    if (verb == "search") return rest.empty() ? fail("missing search query") : Output(search_meetings(library, { .text = rest }, json));
+    if (verb != "show") return fail("usage: meeting [status|start [TITLE]|stop [ID]|list|show [ID]|search QUERY] [--json]");
+    return library.find(rest).transform([&](const Meeting & m) { return json ? meeting_json(m, library.lines(m)) : meeting_document(m, library.lines(m), names); });
+}
+
+std::string meeting_list(const MeetingLibrary & library, bool json, size_t limit, const MeetingPeriod & period) {
     const auto    now = now_ms();
+    auto          all = library.list();
     std::string   out;
     json::Writer  w;
+    std::erase_if(all, [&](const Meeting & m) { return (period.until && m.created_at_ms >= *period.until) || (period.since && m.created_at_ms + m.length_ms(now) < *period.since); });
     w.open('[');
     for (const Meeting & m : all | std::views::take(limit)) {
         if (json) {

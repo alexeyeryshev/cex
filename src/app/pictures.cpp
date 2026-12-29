@@ -122,11 +122,11 @@ template <char Between> std::optional<Size> parse_pair(std::string_view text) {
 // --- One picture ------------------------------------------------------------------------------------------------
 
 CommandResult render(Process & process, Args & args, const std::string & path) {
-    const Skin       skin  = args.flag("--blood") ? Skin::blood : Skin::standard;
+    const auto       skin  = args.value("--theme", parse_name<Skin>, "holy|standard|blood").value_or(Skin::holy);
     const Appearance look  = args.flag("--light") ? Appearance::light : Appearance::dark;
     const auto       size  = args.value("--size", parse_pair<'x'>, "WIDTHxHEIGHT").value_or(Size{ size::window_w, size::window_h });
     const auto       at    = args.value("--pointer", parse_pair<','>, "X,Y");
-    const auto       press = args.value("--press"), type = args.value("--type"), text = args.value("--text");
+    const auto       press = args.value("--press"), type = args.value("--type"), text = args.value("--text"), says = args.value("--message");
     const auto       mode  = args.value("--mode", parse_mode, "hidden|listening|processing|error").value_or(hud::Mode::listening);
     const auto       level = args.value("--level", parse_number<int>, "0..100").value_or(40);
     const auto       scope = args.value("--scope", parse_name<Scope>, "hex-pearl|hex-ember|ghost-matrix|silk-braid|horizon-line");
@@ -138,7 +138,7 @@ CommandResult render(Process & process, Args & args, const std::string & path) {
     Result<> saved;
     if (tab) {
         SampleApp sample(process, look, skin);
-        Stage     stage = window_stage(sample.app(), *tab, make_theme(look == Appearance::dark, skin == Skin::blood), size);
+        Stage     stage = window_stage(sample.app(), *tab, make_theme(look == Appearance::dark, skin), size);
         wait_for_pages();
         stage.advance(1);
         if (press && !stage.press(*press)) return { 1, {}, std::format("the page has no control '{}'\n", *press) };
@@ -151,9 +151,9 @@ CommandResult render(Process & process, Args & args, const std::string & path) {
         if (scope) s.scope = *scope;
         const auto scene = hud_scene(s, text.has_value());
         if (!scene) return { 1, {}, scene.error().message + "\n" };
-        (*scene)->now = [&](double) { return hud::Indicator::Now{ .mode = mode, .level = level / 100.f, .text = text.value_or(""), .message = mode == hud::Mode::error ? "No speech was detected" : "" }; };
+        (*scene)->now = [&](double) { return hud::Indicator::Now{ .mode = mode, .level = level / 100.f, .text = text.value_or(""), .message = says.value_or(mode == hud::Mode::error ? "No speech was detected" : "") }; };
         for (int i = 0; i < 90; ++i) (*scene)->step(i / 60., 1 / 60.f);
-        saved = Stage([&](Ui & ui) { (*scene)->draw(ui); }, hud::kWindow, make_theme(true, false)).save_png(path);
+        saved = Stage([&](Ui & ui) { (*scene)->draw(ui); }, hud::kWindow, make_theme(true)).save_png(path);
     }
     return saved ? CommandResult{ 0, path + "\n", {} } : CommandResult{ 1, {}, saved.error().message + "\n" };
 }
@@ -222,7 +222,7 @@ CommandResult record(Process & process, Args & args, const std::string & folder)
         const auto scene = hud_scene(Settings{}, name == "hud-words");
         if (!scene) return { 1, {}, scene.error().message + "\n" };
         (*scene)->now = std::move(*story);
-        Stage stage([&](Ui & ui) { (*scene)->draw(ui); }, hud::kWindow, make_theme(true, false));
+        Stage stage([&](Ui & ui) { (*scene)->draw(ui); }, hud::kWindow, make_theme(true));
         return save(stage, 4.2, [&](double t) {
             for (int i = 0; i < kFast / fps; ++i) (*scene)->step(t + double(i) / kFast, 1.f / kFast);
         });
@@ -230,8 +230,8 @@ CommandResult record(Process & process, Args & args, const std::string & folder)
     const auto all  = window_scenes();
     const auto what = std::ranges::find(all, name, &WindowScene::name);
     if (what == all.end()) return { 2, {}, std::format("unknown scene '{}' (expected hud, hud-words, hud-error, {})\n", name, join(all | std::views::transform(&WindowScene::name), ", ")) };
-    SampleApp sample(process, light ? Appearance::light : Appearance::dark, Skin::standard);
-    Stage     stage = window_stage(sample.app(), what->tab, make_theme(!light, false), { size::window_w, size::window_h });
+    SampleApp sample(process, light ? Appearance::light : Appearance::dark, Skin::holy);
+    Stage     stage = window_stage(sample.app(), what->tab, make_theme(!light, Skin::holy), { size::window_w, size::window_h });
     wait_for_pages();
     size_t next = 0;
     return save(stage, what->seconds, [&](double t) {

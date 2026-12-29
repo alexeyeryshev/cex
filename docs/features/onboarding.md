@@ -30,7 +30,7 @@ complete, but that nobody saw it on a screen: the tests must not show windows or
 | Back, Skip | "Back" goes to the list of models, if the user chose from it. "Skip" leaves the demo or the practice. The demo shows its own "Skip" after some seconds. | done | Test; pictures |
 | Keys | Return continues on the list of models and on the last page. Escape skips the demo and cancels a dictation. On all other pages, it ends the guide and opens the settings. | done | Test |
 | Window | 980 × 760 points, at least 660 × 512. A smaller window shows the complete page smaller. | done | Test at three sizes; a real window: not run |
-| Dark, light | As the theme of the app. A change shows at once. | done | Pictures; a change in an open window: not run |
+| Dark, light, Holy | As the theme of the app. The Holy theme has gold titles and gold sparks. A change shows at once. | done | Test; pictures; a change in an open window: not run |
 | Reduced motion | Things fade in their place. No word flies, and there is no lightning, no fire, and no shake. The confetti and the light of the fireworks fade in and out one time. | done | Test; compared; the setting of macOS: not run |
 | VoiceOver | Each text, key, and button has a name. | done | Test for the names; VoiceOver: not run |
 | Cost | A page at rest draws no frames. The guide frees its window, pictures, and fonts when it closes. | done | Test; measured |
@@ -42,6 +42,7 @@ complete, but that nobody saw it on a screen: the tests must not show windows or
 | Setting up Cex | The download of the recommended model starts at once. The demo follows after 1.6 s, also if the download fails. The language in the sentence is a button. It changes between the English and the multilingual model. | done | Test; pictures |
 | Choose a speech model | If this Mac has only other models, the user selects one first. Nothing starts before that. A long list becomes smaller, so all rows and "Continue" stay in the window. | done | Test; pictures |
 | Progress | A small pill at the top of each page has the language and the percentage, and then "Ready". It flies to its place on the next page. | done | Test; pictures |
+| Icon in the menu bar | The last page shows the glyph that the menu bar has. | done | Test; pictures |
 | Almost ready | The page for the wait: a bar, the megabytes, and the minutes that are left. | done | Test; pictures |
 | Watch another one | Three short scenes during the wait: a first date, a job, and a family. When the model is here, the scene ends at its next pause. | done | Test; pictures |
 | The download fails | The page has the reason, "Use a model file…", and "Try again". The guide does not try again by itself. | done | Test with a fake file panel; pictures; the real panel: not run |

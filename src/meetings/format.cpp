@@ -96,10 +96,9 @@ std::string date_label(int64_t ms, int64_t utc_offset) {
     return std::format("{}-{:02}-{:02}", static_cast<int>(d.year()), static_cast<unsigned>(d.month()), static_cast<unsigned>(d.day()));
 }
 
-std::string day_label(const Meeting & m, int64_t now) {
-    const auto then  = m.utc_offset();
-    const auto today = floor<days>(local_time(now, local_utc_offset(now))), day = floor<days>(local_time(m.created_at_ms, then));
-    return day == today ? "Today" : day == today - days{ 1 } ? "Yesterday" : date_label(m.created_at_ms, then);
+std::string day_label(int64_t ms, int64_t utc_offset, int64_t now) {
+    const auto today = floor<days>(local_time(now, local_utc_offset(now))), day = floor<days>(local_time(ms, utc_offset));
+    return day == today ? "Today" : day == today - days{ 1 } ? "Yesterday" : date_label(ms, utc_offset);
 }
 
 std::string standard_title(std::string_view app, int64_t created_at_ms, int64_t utc_offset) {

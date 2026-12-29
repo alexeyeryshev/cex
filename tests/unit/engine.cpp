@@ -1,7 +1,10 @@
 #include "check.hpp"
+#include "engine/decoder.hpp"
 #include "engine/mel.hpp"
 #include "engine/q8.hpp"
 #include "engine/spin_team.hpp"
+#include "ggml.h"
+#include "gguf.h"
 
 #include <complex>
 #include <numbers>
@@ -131,6 +134,62 @@ static std::vector<double> slow_mel(const std::vector<float> & pcm, int bands) {
         for (int t = 0; t < frames; ++t) r[t] = (r[t] - mean) / (std::sqrt(var) + 1e-5);
     }
     return out;
+}
+
+namespace {
+// Writes the decoder of a model with 32 units and 64 words. All weights are zero, so only the biases select the words.
+bool write_model(const std::string & path, int units = 32, std::string_view without = {}, int rows_more = 0) {
+    const std::unique_ptr<gguf_context, decltype(&gguf_free)> file(gguf_init_empty(), gguf_free);
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> tensors(ggml_init({ .mem_size = 1 << 20, .mem_buffer = nullptr, .no_alloc = false }), ggml_free);
+    for (const auto & [key, value] : { std::pair("predictor.hidden", units), { "joint.hidden", 32 }, { "predictor.vocab", 64 }, { "predictor.n_layers", 2 } })
+        gguf_set_val_u32(file.get(), std::format("stt.parakeet.{}", key).c_str(), static_cast<uint32_t>(value));
+    for (const auto & [name, rows] : { std::pair("pred.lstm.0.Wx", 128), { "pred.lstm.0.Wh", 128 }, { "pred.lstm.1.Wx", 128 }, { "pred.lstm.1.Wh", 128 }, { "joint.pred.weight", 32 }, { "joint.out.weight", 64 + rows_more }, { "pred.embed.weight", 64 } }) {
+        if (name == without) continue;
+        ggml_tensor * const t = ggml_new_tensor_2d(tensors.get(), GGML_TYPE_Q8_0, 32, rows);
+        std::memset(ggml_get_data(t), 0, ggml_nbytes(t));
+        gguf_add_tensor(file.get(), ggml_set_name(t, name));
+    }
+    return gguf_write_to_file(file.get(), path.c_str(), false);
+}
+}  // namespace
+
+TEST("the decoder refuses a model or a request with wrong sizes") {
+    const TempFolder  dir;
+    const std::string path = dir / "model.gguf";
+    const auto        reads = [&] { return RnntDecoder::from_gguf(path) != nullptr; };
+    ggml_log_set([](ggml_log_level, const char *, void *) {}, nullptr);  // It writes a line for each bad file.
+    CHECK(!reads() && write_file(path, "GGUF and no model") && !reads());
+    CHECK(write_model(path, 33) && !reads() && write_model(path, 1 << 20) && !reads() && write_model(path, 64) && !reads());
+    CHECK(write_model(path, 32, "pred.lstm.1.Wh") && !reads() && write_model(path, 32, {}, 1) && !reads());
+    CHECK(write_model(path) && reads());
+    const std::string whole = *read_file(path);
+    for (size_t n = 0; n < whole.size(); n += 97) CHECK(write_file(dir / "short.gguf", std::string_view(whole).substr(0, n)) && !RnntDecoder::from_gguf(dir / "short.gguf"));
+
+    // Word 7 has the best bias, and each frame has at most two words.
+    const std::vector<float>  zero(64 * 32), enc(3 * 8);
+    std::vector<float>        best(64);
+    const float * const       bias[] = { zero.data(), zero.data() };
+    best[7] = 1;
+    using View = transcribe_parakeet_decoder_weights_view;
+    const View good{ .head_kind = 1, .d_enc = 8, .pred_hidden = 32, .pred_n_layers = 2, .pred_vocab = 64, .joint_h = 32, .joint_n = 64, .blank_id = 63, .activation = 0, .tdt_max_symbols = 2, .tdt_global_budget = 0, .n_durations = 0,
+                     .tdt_durations = nullptr, .embed_w = nullptr, .lstm_Wx = nullptr, .lstm_Wh = nullptr, .lstm_b = bias, .joint_enc_w = zero.data(), .joint_enc_b = zero.data(), .joint_pred_w = nullptr, .joint_pred_b = zero.data(),
+                     .joint_out_w = nullptr, .joint_out_b = best.data() };
+    const auto decoder = RnntDecoder::from_gguf(path);
+    std::vector<transcribe_parakeet_emitted_token> words(6);
+    int        count  = 0;
+    const auto decode = [&](const View & w, int frames = 3, int most = 6) { return decoder->decode(w, enc.data(), frames, nullptr, nullptr, nullptr, 10, words.data(), most, &count, nullptr); };
+    CHECK(decode(good) == 0 && count == 6 && words[0].id == 7 && words[0].step_at_emit == 10 && words[5].step_at_emit == 12);
+    CHECK(decode(good, 0) == -1 && decode(good, 3, 5) == -1);
+    const float * const no_bias[] = { zero.data(), nullptr };
+    for (const auto & damage : std::initializer_list<void (*)(View &)>{ [](View & w) { w.d_enc = 0; }, [](View & w) { w.pred_hidden = 64; }, [](View & w) { w.joint_n = 65; }, [](View & w) { w.joint_enc_w = nullptr; },
+                                                                        [](View & w) { w.joint_out_b = nullptr; }, [](View & w) { w.lstm_b = nullptr; } }) {
+        View bad = good;
+        damage(bad);
+        CHECK_EQ(decode(bad), -1);
+    }
+    View bad   = good;
+    bad.lstm_b = no_bias;
+    CHECK(decode(bad) == -1 && decode(good) == 0);
 }
 
 TEST("the mel spectrogram") {

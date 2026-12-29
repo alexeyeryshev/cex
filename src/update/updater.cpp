@@ -109,9 +109,13 @@ void Updater::press() {
 }
 
 void Updater::work_ended() {
-    if (!hooks_.idle()) return;
-    if (state_.phase == waiting) return start(install());
-    if (!due_ || (state_.phase != idle && state_.phase != current && state_.phase != failed)) return;
+    const bool free = hooks_.idle();
+    if (state_.phase == waiting) {
+        if (free) return start(install());
+        look_ = Timer::once(1s, [this] { work_ended(); }, 100ms);  // Not all jobs tell their end, for example the clipboard after a paste.
+        return;
+    }
+    if (!free || !due_ || (state_.phase != idle && state_.phase != current && state_.phase != failed)) return;
     manual_ = false;
     start(check());
 }

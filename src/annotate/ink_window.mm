@@ -115,7 +115,7 @@ struct InkWindow::Impl {
 
     Impl(InkWindow & w, Pen & p, const Options & o, Fn<int64_t()> clock) : owner(w), pen(p), options(o), now(std::move(clock)) {
         window = std::make_unique<ui::Window>(ui::WindowOptions{ .kind = ui::WindowOptions::Kind::panel, .title = std::string(kDrawingWindow), .frame = o.area, .clear = true,
-                                                                 .shadow = false, .takes_keys = false, .above = 8, .ignores_mouse = true, .hidden_in_captures = !o.in_movie },
+                                                                 .shadow = false, .takes_keys = false, .above = ui::kAboveMenus + 8, .ignores_mouse = true, .hidden_in_captures = !o.in_movie },
                                               [](ui::Ui &) {});
         view                    = [[CexInkView alloc] initWithFrame:NSMakeRect(0, 0, o.area.w, o.area.h)];
         view->frame             = [this] { step(); };

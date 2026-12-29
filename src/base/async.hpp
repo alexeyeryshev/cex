@@ -195,7 +195,7 @@ inline auto sleep(std::chrono::nanoseconds delay) {
 }
 
 // A value that arrives one time, for the completion handlers of macOS. All copies share it. Nobody reads a late value.
-// Only `send` can run on another thread. The coroutine that waits is on the main thread.
+// Only `send` can run on another thread. The coroutines that wait are on the main thread.
 //
 //     const Later<int> answer;
 //     [api askWithCompletionHandler:^(int v) { answer.send(v); }];
@@ -203,8 +203,8 @@ inline auto sleep(std::chrono::nanoseconds delay) {
 //     const int v = co_await answer;
 template <class T> class Later {
     struct State {
-        std::optional<T>        value;
-        std::coroutine_handle<> waiter;
+        std::optional<T>                     value;
+        std::vector<std::coroutine_handle<>> waiters;
     };
     std::shared_ptr<State> state_ = std::make_shared<State>();
 
@@ -212,7 +212,8 @@ template <class T> class Later {
     void set(T value) const {  // On the main thread. The first value counts.
         if (state_->value) return;
         state_->value = std::move(value);
-        if (const auto h = std::exchange(state_->waiter, {})) h.resume();
+        const auto waiters = std::exchange(state_->waiters, {});  // `this` can end in the loop.
+        for (const auto h : waiters) h.resume();
     }
     void send(T value) const {  // From any thread.
         on_main([to = *this, v = std::move(value)]() mutable { to.set(std::move(v)); });
@@ -221,7 +222,7 @@ template <class T> class Later {
         struct Awaiter {
             std::shared_ptr<State> state;
             bool                   await_ready() { return state->value.has_value(); }
-            void                   await_suspend(std::coroutine_handle<> h) { state->waiter = h; }
+            void                   await_suspend(std::coroutine_handle<> h) { state->waiters.push_back(h); }
             T                      await_resume() { return *state->value; }
         };
         return Awaiter{ state_ };

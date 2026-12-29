@@ -76,7 +76,7 @@ struct BuiltIn {
 };
 std::span<const BuiltIn> built_in_transformations();
 
-// $CEX_CONFIG_DIR, or ~/.config/cex. If only ~/.config/hex exists, Cex uses the scripts of Hex.
+// $CEX_CONFIG_DIR, $HEX_CONFIG_DIR, or ~/.config/cex. If only ~/.config/hex exists, Cex uses the scripts of Hex.
 std::string script_folder();
 
 struct ScriptOptions {

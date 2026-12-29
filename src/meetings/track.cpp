@@ -22,6 +22,16 @@ Result<TrackWriter> TrackWriter::create(const std::string & path) {
     return file ? Result<TrackWriter>(TrackWriter(std::move(file))) : os_error("write", path);
 }
 
+Result<TrackWriter> TrackWriter::open(const std::string & path) {
+    TrackWriter   track(Fd(::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW)));
+    const int64_t size = ::lseek(track.file_.fd, 0, SEEK_END);
+    if (size < 0) return os_error("read", path);
+    // The last sample can have only one of its two bytes.
+    if (size < kHeader) return track;
+    if (const auto ok = track.grow(std::min((size - kHeader) / 2, kMaxSamples)); !ok) return std::unexpected(ok.error());
+    return track;
+}
+
 Result<> TrackWriter::grow(int64_t samples) {
     const auto data = static_cast<uint32_t>(samples * 2), all = data + 36;
     if (const auto ok = write_all(file_.fd, &all, 4, 4); !ok) return ok;

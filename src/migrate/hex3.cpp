@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <ranges>
 #include <sys/stat.h>
 
 namespace cex {
@@ -28,6 +29,7 @@ bool        is_null(const Value & v) { return std::holds_alternative<std::nullpt
 Text flag(const Value & v) { return v.boolean() ? Text(*v.boolean() ? "1" : "0") : Text(); }
 Text not_flag(const Value & v) { return v.boolean() ? Text(*v.boolean() ? "0" : "1") : Text(); }
 Text number(const Value & v) { return v.number() ? Text(std::format("{}", *v.number())) : Text(); }
+Text hud_gap(const Value & v) { return v.number() ? Text(std::format("{}", std::min<double>(*v.number(), kMaxHudGap))) : Text(); }
 
 // The texts of Hex 3 changed from version to version, so a part of the text decides.
 struct Match {
@@ -78,28 +80,34 @@ const Value * find_deep(const Value & root, std::string_view name) {
 // --- Rules for words ---
 
 void add_word_rule(std::vector<Replacement> & rules, std::string_view find, std::string_view with) {
-    if (!trim(with).empty()) add_rule(rules, { std::string(trim(find)), std::string(trim(with)) });
+    if (!trim(with).empty()) rules.push_back({ std::string(trim(find)), std::string(trim(with)) });
 }
-// "OpenCode" and { "term": "OpenCode", "sounds_like": ["open coat"] }: Cex then writes "opencode", "open code", and
-// "open coat" as "OpenCode".
-void add_vocabulary(std::vector<Replacement> & rules, const Value & list) {
+// ["OpenCode", { "term": "Parakeet", "sounds_like": ["para keet"] }]
+void add_terms(std::vector<Term> & terms, const Value & list) {
     if (!list.array()) return;
     for (const Value & item : *list.array()) {
-        const std::string term(trim(item.string() ? *item.string() : item.str("term")));
-        if (term.empty()) continue;
-        const std::string low = lower(term);
-        const auto        parts = spoken_parts(term);
-        if (low != term) add_word_rule(rules, low, term);
-        if (const auto spoken = lower(join(parts, " ")); parts.size() > 1 && spoken != low) add_word_rule(rules, spoken, term);
+        Term t{ .term = std::string(item.string() ? *item.string() : item.str("term")) };
         for (const Value & sound : item.list(item.find("sounds_like") ? "sounds_like" : "soundsLike"))
-            if (sound.string()) add_word_rule(rules, *sound.string(), term);
+            if (sound.string()) t.sounds_like.push_back(*sound.string());
+        merge_terms(terms, { &t, 1 });
+    }
+}
+// A mode of Cex has no terms of its own, but its rules do the same: "opencode", "open code", and "open coat" become "OpenCode".
+void add_vocabulary(std::vector<Replacement> & rules, const Value & list) {
+    std::vector<Term> terms;
+    add_terms(terms, list);
+    for (const Term & t : terms) {
+        const auto low = lower(t.term), spoken = lower(join(spoken_parts(t.term), " "));
+        if (low != t.term) add_word_rule(rules, low, t.term);
+        if (spoken != low) add_word_rule(rules, spoken, t.term);
+        for (const auto & sound : t.sounds_like) add_word_rule(rules, sound, t.term);
     }
 }
 // A rule without an output deletes the words.
 void add_replacements(std::vector<Replacement> & rules, const Value & mode) {
     for (const Value & r : mode.list("replacements")) {
         const Value *find = r.find("matched_phrase"), *with = r.find("output");
-        if (find && with && find->string() && with->string()) add_rule(rules, { std::string(trim(*find->string())), std::string(trim(*with->string())) });
+        if (find && with && find->string() && with->string()) rules.push_back({ std::string(trim(*find->string())), std::string(trim(*with->string())) });
     }
 }
 
@@ -132,8 +140,8 @@ std::string mode_id(std::string_view name) {
 void add_default_mode(HexData & to, const Value & v) {
     std::vector<std::string> unknown;
     add_replacements(to.replacements, v);
-    if (const auto ids = transforms(v, unknown); !ids.empty()) add_value(to, "dictation_transform", ids);
     note_unknown(v, unknown);
+    if (const auto ids = transforms(v, unknown); !ids.empty()) add_value(to, "dictation_transform", ids);
     for (const auto & item : unknown) skip(to.skipped, "Global: " + item);
 }
 void add_mode(HexData & to, const Value & v) {
@@ -146,6 +154,10 @@ void add_mode(HexData & to, const Value & v) {
     m.id = mode_id(m.name);
 
     std::vector<std::string> unknown;
+    note_unknown(v, unknown);
+    // In Hex 3 a mode without transformations does not use those of the default mode.
+    m.transform = transforms(v, unknown);
+    if (m.transform.empty()) m.transform = "none";
     for (const Value & app : v.list("applications")) {
         std::string_view name = app.string() ? trim(*app.string()) : "";
         if (name.size() > 4 && ends_ascii(name, ".app")) name = trim(name.substr(0, name.size() - 4));
@@ -161,10 +173,7 @@ void add_mode(HexData & to, const Value & v) {
     }
     add_replacements(m.replacements, v);
     if (const Value * words = v.find("vocabulary")) add_vocabulary(m.replacements, *words);
-    // In Hex 3 a mode without transformations does not use those of the default mode.
-    m.transform = transforms(v, unknown);
-    if (m.transform.empty()) m.transform = "none";
-    note_unknown(v, unknown);
+    keep_first(m.replacements);
     for (const auto & item : unknown) skip(to.skipped, std::format("mode '{}': {}", m.name, item));
     to.modes.push_back(std::move(m));
 }
@@ -251,7 +260,22 @@ std::optional<Binding> parse_shortcut(const Value & v, Press press) {
         if (key && !is_null(*key) && !(b.key = parse_key(*key))) return {};
     }
     if (b.key == key::escape || b.key == key::chord_breaker) return {};
-    return b;
+    return Binding::parse(b.text());  // Not each group of keys is a shortcut.
+}
+// [{ "binding": { "keys": [...] }, "mode": "tap" }]. The page of Hex 3 can also keep a row without keys.
+void add_more_shortcuts(HexData & to, const Value & list) {
+    constexpr std::pair<std::string_view, Press> kWays[] = { { "hold_or_double_tap", Press::hold_or_double }, { "hold", Press::hold }, { "tap", Press::tap }, { "double_tap", Press::double_tap } };
+    if (!list.array()) return is_null(list) ? void() : skip(to.skipped, "extra_dictation_hotkeys");
+    for (const auto & [i, row] : std::views::zip(std::views::iota(0), *list.array())) {
+        const Value *mode = row.find("mode"), *keys = row.find("binding");
+        const auto   name = mode && !is_null(*mode) ? lower_ascii(trim(row.str("mode"))) : "hold_or_double_tap";
+        const auto   way  = std::ranges::find(kWays, name, &std::pair<std::string_view, Press>::first);
+        const bool   good = row.object() && way != std::end(kWays);
+        if (good && (!keys || is_null(*keys))) continue;
+        if (const auto b = good ? parse_shortcut(*keys, way->second) : std::nullopt) to.shortcuts.push_back(*b);
+        else skip(to.skipped, std::format("extra_dictation_hotkeys[{}]", i));
+        if (!trim(row.str("dictation_mode")).empty()) skip(to.skipped, "extra_dictation_hotkeys.dictation_mode");
+    }
 }
 
 void add_shortcuts(HexData & to, const Value & root) {
@@ -269,10 +293,10 @@ void add_shortcuts(HexData & to, const Value & root) {
         to.press = press;
     }
     if (const Value * v = root.find("paste_last_hotkey")) {
-        const bool none = is_null(*v);
-        const auto b    = parse_shortcut(*v, Press::tap);
-        if (!add_value(to, "paste_last_hotkey", none ? "none" : b ? b->text() : "")) skip(to.skipped, "paste_last_hotkey");
+        const auto b = is_null(*v) ? std::nullopt : parse_shortcut(*v, Press::tap);
+        if (!(b || is_null(*v)) || !add_value(to, "paste_last_hotkey", b ? b->text() : "none")) skip(to.skipped, "paste_last_hotkey");
     }
+    if (const Value * v = root.find("extra_dictation_hotkeys")) add_more_shortcuts(to, *v);
 }
 
 // --- Routes for annotations ---
@@ -311,13 +335,18 @@ void add_settings(HexData & to, Value root) {
     // The names in these groups are not global.
     auto &     members = std::get<json::Object>(root.v);
     json::Object special;
-    for (const char * name : { "dictation_processing", "dictation_hotkey", "paste_last_hotkey", "shortcut_mode", "double_tap_lock", "double_tap_only" })
+    for (const char * name : { "dictation_processing", "dictation_hotkey", "extra_dictation_hotkeys", "paste_last_hotkey", "shortcut_mode", "double_tap_lock", "double_tap_only" })
         if (auto node = members.extract(std::string(name))) special.insert(std::move(node));
+    const Value * labs = root.find("labs");
+    // Hex 3 keeps these shortcuts when the user switches them off.
+    if (labs && !labs->flag("more_dictation_shortcuts", true)) special["extra_dictation_hotkeys"] = {};
     const Value own{ std::move(special) };
 
-    for (const auto & [theirs, ours, convert] : kValues)
-        if (const Value * v = find_deep(root, theirs))
-            if (const Text text = convert(*v)) add_value(to, ours, *text);
+    const auto add = [&](const Value * v, std::string_view ours, Text (*convert)(const Value &)) {
+        if (const Text text = v ? convert(*v) : Text()) add_value(to, ours, *text);
+    };
+    for (const auto & [theirs, ours, convert] : kValues) add(find_deep(root, theirs), ours, convert);
+    if (labs) add(labs->find("hud_height"), "labs_hud_height", flag), add(labs->find("hud_bottom_gap"), "labs_hud_bottom_gap", hud_gap);
     if (const Value * on = find_deep(root, "sound_effects"); on && on->boolean()) {
         const Value * theme = find_deep(root, "sound_theme");
         if (!*on->boolean()) add_value(to, "sfx_preset", "off");
@@ -328,21 +357,26 @@ void add_settings(HexData & to, Value root) {
         if (where == "hidden") add_value(to, "hud_visible", "0");
         if (where == "top" || where == "bottom") add_value(to, "hud_visible", "1"), add_value(to, "anchor", where);
     }
-    if (const Value * v = root.find("meetings")) add_value(to, "meetings_retention", v->str("retention"));
+    if (const Value * v = root.find("meetings")) {
+        const Value * calendar = v->find("calendar");
+        add_value(to, "meetings_retention", v->str("retention"));
+        add(v->find("show_recording_indicator"), "meetings_indicator", flag);
+        add(calendar ? calendar->find("remind") : nullptr, "meetings_reminder", flag);
+    }
     if (const Value * v = find_deep(root, "capture"))
         if (const Value * routing = v->find("routing")) add_routes(to, *routing);
 
-    if (const Value * v = own.find("dictation_processing")) add_modes(to, *v);
     add_shortcuts(to, own);
+    if (const Value * v = own.find("dictation_processing")) add_modes(to, *v);
     any_object(root, [&](const Value & object) {
         const Value *find = object.find("matched_phrase"), *with = object.find("output");
         if (find && with && find->string() && with->string()) add_word_rule(to.replacements, *find->string(), *with->string());
         return false;
     });
-    if (const Value * v = find_deep(root, "vocabulary")) add_vocabulary(to.replacements, *v);
+    if (const Value * v = find_deep(root, "vocabulary")) add_terms(to.vocabulary, *v);
     if (const Value * v = own.find("dictation_processing"))
         if (const Value * mode = v->find("default_mode"))
-            if (const Value * words = mode->find("vocabulary")) add_vocabulary(to.replacements, *words);
+            if (const Value * words = mode->find("vocabulary")) add_terms(to.vocabulary, *words);
 }
 
 // Null and a missing member are the same. A value of another type is an error.

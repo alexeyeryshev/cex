@@ -8,6 +8,7 @@
 //   KeyReader     The part of the tap that needs no permission: it reads a system event and decides who gets it.
 #pragma once
 #include "../base/async.hpp"
+#include "hotkeys.hpp"
 #include "keyboard.hpp"
 
 struct __CGEvent;
@@ -46,6 +47,8 @@ class KeyReader {
     Answer read(uint32_t type, __CGEvent * event, Clock::time_point now);
     // After a time without events: the keys that went up in that time, and then the modifiers.
     std::vector<KeyEvent> catch_up(uint64_t flags, const Fn<bool(KeyCode)> & is_down, Clock::time_point now);
+    // The keys that complete a shortcut with these modifiers. A hotkey of macOS cannot have 🌐.
+    [[nodiscard]] std::vector<Hotkeys::Key> next_keys(Mods held) const;
 
     KeyFilter filter;
     KeyLayout layout;

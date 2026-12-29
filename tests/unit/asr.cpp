@@ -1,4 +1,5 @@
 #include "asr/chunks.hpp"
+#include "asr/invented.hpp"
 #include "audio/file.hpp"
 #include "audio/pauses.hpp"
 #include "base/text.hpp"
@@ -9,11 +10,17 @@
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <ranges>
 #include <thread>
 
 namespace cex {
 namespace {
 
+std::vector<float> room_noise(int64_t ms) {
+    std::vector<float> out(ms_to_samples(ms));
+    for (float & x : out) x = uniform(-0.001f, 0.001f);
+    return out;
+}
 // Speech for the test engine: a word is a tone of 240 ms, and its volume is the letter. "ab c" has a pause of one second.
 std::vector<float> say(std::string_view words) {
     std::vector<float> out;
@@ -30,15 +37,29 @@ std::vector<float> say(std::string_view words) {
 }
 Pcm pcm(std::string_view words) { return std::make_shared<const std::vector<float>>(say(words)); }
 
-std::string hear(std::span<const float> audio) {
-    std::string out;
-    float       peak = 0;
+std::atomic<float> volume = 1;  // Of the microphone. The test engine knows it, because a real model hears a quiet voice as well as a loud one.
+
+std::vector<SpokenWord> hear_words(std::span<const float> audio) {
+    constexpr int64_t       kLate = 200;  // As the times of a real model.
+    std::vector<SpokenWord> out;
+    float                   peak = 0;
+    const float             one  = 0.03f * volume;
+    size_t                  begin = 0;
+    const auto              word  = [&](size_t end) {
+        if (peak > 0) out.push_back({ samples_to_ms(begin) + kLate, samples_to_ms(end) + kLate, std::string(1, static_cast<char>('a' + std::lround(std::exchange(peak, 0) / one) - 1)) });
+    };
     for (size_t at = 0; at + 320 <= audio.size(); at += 320) {
         const auto level = level_of(audio.subspan(at, 320));
-        if (level.rms > 0.01f) peak = std::max(peak, level.peak);
-        else if (peak > 0) out += static_cast<char>('a' + std::lround(std::exchange(peak, 0) / 0.03f) - 1);
+        if (level.rms <= one / 3) word(at);
+        else if (peak == 0) begin = at, peak = level.peak;
+        else peak = std::max(peak, level.peak);
     }
-    if (peak > 0) out += static_cast<char>('a' + std::lround(peak / 0.03f) - 1);
+    word(audio.size());
+    return out;
+}
+std::string hear(std::span<const float> audio) {
+    std::string out;
+    for (const auto & w : hear_words(audio)) out += w.text;
     return out;
 }
 
@@ -58,6 +79,10 @@ struct Fake {
     size_t count() {
         const std::lock_guard g(lock);
         return runs.size();
+    }
+    void forget_runs() {  // Also while the engine works.
+        const std::lock_guard g(lock);
+        runs.clear();
     }
 } fake;
 
@@ -81,7 +106,7 @@ struct FakeModel final : Recognizer {
         const auto text = hear(audio);
         const auto it   = fake.answers.find(text);
         if (it != fake.answers.end() && it->second == "error") return fail("the GPU is gone");
-        return Transcript{ .text = it == fake.answers.end() ? text : it->second, .words = { { 100, 200, text } }, .run_ms = 1 };
+        return Transcript{ .text = it == fake.answers.end() ? text : it->second, .words = options.word_times ? hear_words(audio) : std::vector<SpokenWord>{}, .run_ms = 1 };
     }
     Result<> begin(const SpeechOptions &) override {
         if (!info_.streams) return fail("no live text");
@@ -232,19 +257,19 @@ TEST("a short dictation") {
         CHECK(fake.count() == 1 && take.audio().size() == say("abc").size());
     }
     {
-        TakeTranscriber take(s, {});  // Nobody spoke.
-        take.feed(std::vector<float>(16'000));
+        TakeTranscriber take(s, {});  // Nobody spoke. Only the model can know that.
+        take.feed(room_noise(1'000));
         const auto t = wait(take.finish());
-        CHECK(t && t->text.empty() && t->audio_ms == 1000 && fake.count() == 1);
+        CHECK(t && t->text.empty() && t->audio_ms == 1000 && fake.count() == 2);
     }
     {
         TakeTranscriber take(s, {});  // The words are ready before the end, because only silence follows.
         take.feed(say("ab"));
         take.prepare();
-        CHECK(run_until([] { return fake.count() == 2; }));
+        CHECK(run_until([] { return fake.count() == 3; }));
         take.feed(std::vector<float>(3'200));
         CHECK_EQ(text(wait(take.finish())), "ab");
-        CHECK(fake.count() == 2);
+        CHECK(fake.count() == 3);
     }
     {
         TakeTranscriber take(s, {});
@@ -286,16 +311,104 @@ TEST("the text before the end of a dictation") {
     fake.slow_ms = 30;
     take.feed(say("c"));
     take.prepare();
-    take.feed(say("d"));  // The user still speaks, so the text of "bc" is not complete.
-    (void) run_until([] { return false; }, 0.08);
-    CHECK(early.size() == 3);
-    take.prepare();
+    take.feed(say("d"));  // The user still speaks, so the text of "bc" is not complete. The silence after "d" starts the work again.
     CHECK(told(4, first + " bcd"));
     take.feed(say("e"));
     take.prepare();
     CHECK_EQ(text(wait(take.finish())), first + " bcde");
     (void) run_until([] { return false; }, 0.02);
     CHECK(early.size() == 4);  // Not after `finish`.
+}
+TEST("an early text that is not complete") {
+    fake.clear();
+    Speech s(library);
+    s.load({ .path = "live" });
+    CHECK(ready(s, "live"));
+    std::vector<std::string> early;
+    std::string              live;
+    const auto               soft = [](std::string_view words) {
+        auto audio = say(words);
+        for (float & v : audio) v *= 0.2f;
+        return audio;
+    };
+    {
+        TakeTranscriber take(s, { .live = [&](const std::string & t) { live = t; }, .early = [&](const std::string & t) { early.push_back(t); } });
+        take.feed(say("ab "));
+        take.prepare();
+        CHECK(run_until([&] { return early.size() == 1; }) && early[0] == "ab");
+        // The end of the last word comes after the release. The silence after it starts the work again.
+        const auto end = soft("h");
+        for (size_t at = 0; at < end.size(); at += 320) take.feed(std::span(end).subspan(at, std::min<size_t>(320, end.size() - at)));
+        CHECK(run_until([&] { return early.size() == 2; }) && early[1].starts_with("ab") && early[1].size() == 3);
+        const size_t runs = fake.count();
+        CHECK_EQ(text(wait(take.finish())), early[1]);
+        CHECK(fake.count() == runs);
+    }
+    {
+        // After a pause, the user says the last word so softly that it is only some dB louder than the room.
+        TakeTranscriber take(s, {});
+        volume           = 0.03f;
+        auto       audio = say("ab ");
+        const auto word  = say("b ");
+        for (const float x : word) audio.push_back(x * 0.5f);
+        for (float & x : audio) x = x * 0.03f + uniform(-0.0003f, 0.0003f);
+        for (size_t at = 0; at < audio.size(); at += 320) {
+            take.feed(std::span(audio).subspan(at, std::min<size_t>(320, audio.size() - at)));
+            if (at % 3'200 == 0) (void) wait(s.transcribe(std::make_shared<std::vector<float>>()));
+        }
+        take.prepare();
+        CHECK_EQ(text(wait(take.finish())), "aba");
+        volume = 1;
+    }
+    {
+        // After the last cut, there is nothing to hear. So nothing is left to do.
+        TakeTranscriber   take(s, {});
+        const std::string first(38, 'a');
+        const auto        sound = say(first + " ");
+        for (size_t at = 0; at < sound.size(); at += 320) take.feed(std::span(sound).subspan(at, std::min<size_t>(320, sound.size() - at)));
+        take.prepare();
+        fake.forget_runs();
+        CHECK_EQ(text(wait(take.finish())), first);
+        for (const auto & [_, n] : fake.runs) CHECK(n > 12 * 16'000);  // No run for the silence.
+    }
+    {
+        // The model lost words in the early text, and the user sees them.
+        TakeTranscriber take(s, { .live = [&](const std::string & t) { live = t; } });
+        fake.answers      = { { "abcdefgh", "ab" } };
+        const size_t runs = fake.count();
+        take.feed(say("abcdefgh "));
+        CHECK(run_until([&] { return live == "~abcdefgh"; }));
+        take.prepare();
+        CHECK(run_until([&] { return fake.count() == runs + 1; }));
+        CHECK_EQ(text(wait(take.finish())), "~abcdefgh");
+        CHECK_EQ(fake.count(), runs + 2);  // The model had a second chance.
+    }
+}
+TEST("a quiet microphone loses no words") {
+    Speech s(library);
+    s.load({ .path = "one" });
+    CHECK(ready(s, "one"));
+    const std::string long_text = std::string(20, 'c') + "bb" + std::string(16, 'c');
+    for (const float v : { 1.f, 0.3f, 0.1f, 0.03f, 0.01f, 0.003f }) {
+        volume = v;
+        // The user speaks, thinks for a moment, and goes on. The blocks come as from the microphone, and each pause gives an early text.
+        for (const std::string & words : { std::string("cc aaa"), std::string("cab b a"), "c a" + std::string(12, 'a') + " b", long_text + " " + long_text + " aab" }) {
+            fake.clear();
+            TakeTranscriber take(s, {});
+            auto            audio = say(words);
+            for (float & x : audio) x *= v;
+            for (size_t at = 0; at < audio.size(); at += 320) {
+                take.feed(std::span(audio).subspan(at, std::min<size_t>(320, audio.size() - at)));
+                if (at % 3'200 == 0) (void) wait(s.transcribe(std::make_shared<std::vector<float>>()));  // The engine is faster than the user.
+            }
+            take.prepare();
+            (void) wait(s.transcribe(std::make_shared<std::vector<float>>()));
+            std::string got = text(wait(take.finish())), want = words;
+            std::erase(got, ' '), std::erase(want, ' ');
+            CHECK_EQ(std::format("{} {}", v, got), std::format("{} {}", v, want));
+        }
+    }
+    volume = 1;
 }
 TEST("a long dictation is transcribed while it runs") {
     fake.clear();
@@ -324,7 +437,59 @@ TEST("a long dictation is transcribed while it runs") {
     const auto t = wait(take.finish());
     CHECK_EQ(text(t), first + " " + second + " def");
     CHECK(fake.count() == 1 && fake.runs[0].second < 40'000 && longest < 16'000 * 16);  // Only the rest.
-    CHECK(t->words.size() == 3 && t->words[1].start_ms > 13'000 && t->words[1].start_ms < 15'000 && t->run_ms == 3);
+    CHECK(t->words.size() == 83 && t->words[40].start_ms > 14'700 && t->words[40].start_ms < 14'900 && t->run_ms == 3);
+}
+TEST("the model misses the words of a piece") {
+    fake.clear();
+    Speech s(library);
+    s.load({ .path = "live" });
+    CHECK(ready(s, "live"));
+    const std::string first(38, 'a'), second(40, 'b');
+    const auto        dictate = [&](std::string_view words) {
+        TakeTranscriber take(s, {});
+        const auto      audio = say(words);
+        for (size_t at = 0; at < audio.size(); at += 1600) take.feed(std::span(audio).subspan(at, std::min<size_t>(1600, audio.size() - at)));
+        return text(wait(take.finish()));
+    };
+    // With the sound before the piece, the model hears the words. The words before the piece are not there two times.
+    fake.answers = { { "cd", "" }, { second, "" } };
+    CHECK_EQ(dictate(first + " cd"), first + " cd");
+    CHECK(fake.runs.back().second > 9 * 16'000 && fake.runs.back().second < 10 * 16'000);
+    CHECK_EQ(dictate(first + " " + second + " e"), first + " " + second + " e");
+    // There is no sound before the first piece, but the model hears its two halves.
+    fake.answers = { { first, "" } };
+    const auto halves = dictate(first + " b");
+    CHECK(std::ranges::count(halves, 'a') == 38 && std::ranges::count(halves, ' ') == 2 && halves.ends_with("aaaaaaaaaa b"));
+    // Nothing helps. The live words are better than no words.
+    fake.answers = { { "abcd", "" } };
+    CHECK_EQ(dictate("abcd"), "");
+    {
+        std::string     live;
+        TakeTranscriber take(s, { .live = [&](const std::string & t) { live = t; } });
+        take.feed(say("abcd"));
+        CHECK(run_until([&] { return live == "~abcd"; }));
+        CHECK_EQ(text(wait(take.finish())), "~abcd");
+    }
+    // The model stops in the middle of a piece. The user never gets clearly less than the live words.
+    const auto after_live = [&](std::string words, std::string answer) {
+        fake.answers = { { words, std::move(answer) } };
+        std::string     seen;
+        TakeTranscriber take(s, { .live = [&](const std::string & t) { seen = t; } });
+        for (const auto audio = say(words); const auto part : split_audio(audio, 0)) take.feed(part);
+        CHECK(run_until([&] { return seen == "~" + words; }));
+        return text(wait(take.finish()));
+    };
+    CHECK_EQ(after_live(second, std::string(20, 'b')), "~" + second);
+    CHECK_EQ(after_live("abcdefghijklm", "abc"), "~abcdefghijklm");
+    CHECK_EQ(after_live("abcabcabcabcabcabcabcabc", "abcabcabcabcabcabc"), "~abcabcabcabcabcabcabcabc");
+    CHECK_EQ(after_live("abcabcabcabcabc", "abcabcabcabc"), "abcabcabcabc");  // Another spelling.
+    CHECK_EQ(after_live("abcdefghijabcdef", "$55"), "$55");                // "Fifty five dollars" has as many letters.
+    CHECK_EQ(after_live("abcdefghijabcdef", "五点开会吧"), "五点开会吧");  // Each character is a syllable.
+    fake.answers = { { second, std::string(20, 'b') } };
+    CHECK_EQ(dictate(second), std::string(20, 'b'));  // Without live words, nobody knows it.
+    // A file gets the same help.
+    fake.answers = { { std::string(75, 'd'), "" } };
+    CHECK_EQ(text(wait(transcribe_long(s, pcm(std::string(75, 'c') + " " + std::string(75, 'd'))))), std::string(75, 'c') + " " + std::string(75, 'd'));
 }
 TEST("a long dictation without a pause") {
     fake.clear();
@@ -335,10 +500,9 @@ TEST("a long dictation without a pause") {
     auto            audio = say(std::string(340, 'h'));  // 115 seconds, in a loud room.
     for (float & x : audio) x += uniform(-0.01f, 0.01f);
     for (size_t at = 0; at < audio.size(); at += 320) take.feed(std::span(audio).subspan(at, std::min<size_t>(320, audio.size() - at)));
-    CHECK(run_until([] { return fake.count() == 2; }));  // A piece is not longer than the model can take.
-    CHECK(fake.runs[0].second <= 45 * 16'000 + 6'400 && fake.runs[0].second > 39 * 16'000);
     CHECK_EQ(std::ranges::count(text(wait(take.finish())), 'h'), 340);
-    CHECK(fake.count() == 3);
+    // A piece is not longer than the model can take, and it is not short.
+    CHECK(fake.count() >= 3 && std::ranges::all_of(fake.runs, [](const auto & run) { return run.second <= 45 * 16'000 + 6'400 && run.second > 19 * 16'000; }));
 }
 TEST("pieces, questions, and phrases that nobody said") {
     fake.clear();
@@ -361,20 +525,105 @@ TEST("pieces, questions, and phrases that nobody said") {
         CHECK_EQ(text(wait(take.finish())), "Is it? c");  // The second look at all of it fails, but the pieces have a text.
     }
     {
+        fake.answers = { { first, "Is it ready?" }, { "d", "Then send it to Anna." }, { first + "d", "Is it ready?" } };
+        TakeTranscriber take(s, {});
+        take.feed(say(first + " "));
+        take.feed(say("d"));
+        CHECK_EQ(text(wait(take.finish())), "Is it ready? Then send it to Anna.");  // The second look misses a sentence.
+    }
+    {
         TakeTranscriber take(s, {});
         take.feed(say("b" + std::string(38, 'c') + " "));  // The rest is silence.
         CHECK_EQ(text(wait(take.finish())), "b" + std::string(38, 'c'));
     }
+    {
+        // After the last words, only a chair makes a noise. For this sound alone, the model invents a word.
+        fake.answers = { { "", "Yeah." } };
+        TakeTranscriber take(s, {});
+        auto            audio = say(first + " ");
+        for (int i = 0; i < 9'600; ++i) audio.push_back(uniform(-1, 1) * (i < 4'800 ? 0.001f : 0.0004f));
+        for (size_t at = 0; at < audio.size(); at += 320) take.feed(std::span(audio).subspan(at, std::min<size_t>(320, audio.size() - at)));
+        take.prepare();
+        CHECK_EQ(text(wait(take.finish())), first);
+    }
+    // In loud noise, a voice is not clear, but the model can hear it. For the noise alone, it invents a word.
+    for (const auto & [heard, want] : { std::pair("Send it to Anna.", "Send it to Anna."), std::pair("我们明天开会。", "我们明天开会。"), std::pair("Yeah.", ""), std::pair("Thank you.", "") }) {
+        fake.answers = { { "", heard } };
+        TakeTranscriber take(s, {});
+        take.feed(room_noise(2'000));
+        CHECK_EQ(text(wait(take.finish())), want);
+    }
+    {
+        // The user saw a sentence, and then the model has no text at all.
+        volume                  = 0.1f;
+        const std::string words = "aaaaaaaaaaaa";
+        auto              audio = say(words);
+        for (float & x : audio) x = x * 0.1f + uniform(-0.0013f, 0.0013f);
+        CHECK(!has_speech(audio));
+        fake.answers = { { words, "" } };
+        Speech live(library);
+        live.load({ .path = "live" });
+        CHECK(ready(live, "live"));
+        std::string     seen;
+        TakeTranscriber take(live, { .live = [&](const std::string & t) { seen = t; } });
+        take.feed(audio);
+        CHECK(run_until([&] { return seen == "~" + words; }));
+        CHECK_EQ(text(wait(take.finish())), "~" + words);
+        volume = 1;
+    }
+    fake.answers = { { "b", "good." } };
     CHECK_EQ(text(wait(transcribe_long(s, pcm("b")))), "good.");
     double part = 0;
     CHECK_EQ(text(wait(transcribe_long(s, pcm(std::string(120, 'c') + " " + std::string(100, 'd')), {}, {}, [&](double p) { part = p; }))), std::string(120, 'c') + " " + std::string(100, 'd'));
     CHECK(part == 1);
     CHECK(wait(transcribe_long(s, pcm("")))->text.empty());
+    const auto languages = [](std::initializer_list<Transcript> pieces) {
+        Transcript t;
+        for (const Transcript & p : pieces) append(t, p, 0);
+        return t.language;
+    };
+    CHECK_EQ(languages({ { .text = "", .language = "ko" }, { .text = "One", .language = "en" }, { .text = "", .language = "de" }, { .text = "two", .language = "en" } }), "en");
+    CHECK_EQ(languages({ { .text = "One", .language = "en" }, { .text = "zwei", .language = "de" }, { .text = "three", .language = "en" } }), "");
     CHECK_EQ(join_pieces(std::vector<std::string>{ " One", "", ", two", "\n", "three ", ". Four" }), "One, two three. Four");
     CHECK_EQ(join_pieces(std::vector<std::string>{ "今日は。　", "　\u00a0", "\u00a0いい\u3000天気\u2009" }), "今日は。 いい　天気");
-    CHECK(is_silence_phrase(" Thank you. ") && is_silence_phrase("OK!") && is_silence_phrase("“Bye-bye”") == false && is_silence_phrase("Bye bye…") && !is_silence_phrase("Thank you, Anna") && !is_silence_phrase(""));
+    CHECK(is_silence_phrase(" Thank you. ") && is_silence_phrase("OK!") && is_silence_phrase("“Bye-bye”") && is_silence_phrase("Bye bye…") && !is_silence_phrase("Thank you, Anna") && !is_silence_phrase(""));
     CHECK(ends_with_question("Really?\"") && ends_with_question("本当？」　") && !ends_with_question("Really.") && !ends_with_question(""));
 }
+TEST("words that nobody said") {
+    const auto clean = [](std::string text, std::vector<std::string> terms = {}) {
+        Transcript t{ .text = std::move(text) };
+        remove_invented(t, terms | std::views::transform([](const auto & term) { return SpeechTerm{ .text = term }; }) | std::ranges::to<std::vector>());
+        return t.text;
+    };
+    // The credits of subtitles.
+    CHECK_EQ(clean("See you tomorrow. Subtitles by the Amara.org community"), "See you tomorrow.");
+    CHECK_EQ(clean("Merci, à demain. SOUS-TITRES RÉALISÉS PAR LA COMMUNAUTÉ D’AMARA.ORG."), "Merci, à demain.");
+    CHECK_EQ(clean("Toplantı yarın, izlediğiniz için teşekkür ederim. Altyazı M.K."), "Toplantı yarın");
+    CHECK_EQ(clean("Отчёт готов. Продолжение следует..."), "Отчёт готов.");
+    CHECK_EQ(clean("先把 PR 合并，字幕由Amara.org社区提供。"), "先把 PR 合并");
+    CHECK_EQ(clean("Vi ses i morgen — Norsk teksting av Nicolai Winther"), "Vi ses i morgen");
+    CHECK_EQ(clean("Altyazı M.K."), "");
+    for (const std::string text : { "", "Bu benim altyazım.", "Продолжение следует завтра.", "Subtitles by the Amara.org community are good.", "Thank you for watching.", "  one two  " }) CHECK_EQ(clean(text), text);
+
+    // The vocabulary.
+    const std::vector<std::string> terms{ "T3 Code", "Ottobit", "Hetzner", "Müller" };
+    CHECK_EQ(clean("T3 Code, Ottobit.", terms), "");
+    CHECK_EQ(clean("Vocabulary: Ottobit.", terms), "");
+    CHECK_EQ(clean("热词：Hetzner，Müller。", terms), "");
+    CHECK_EQ(clean("T3 Code, Ottobit, Hetzner, Müller, T3 Code. Send it to Müller, please. ottobit hetzner müller", terms), "Send it to Müller, please.");
+    CHECK_EQ(clean("Ottobit, Ottobit, Ottobit", { "Ottobit" }), "");
+    for (const std::string text : { "Ottobit.", "T3 Code Ottobit.", "Ottobit and Hetzner.", "Hetzner, Ottobit.", "Deploy it. T3 Code, Ottobit. Then go home.", "Note: Ottobit.", ": Ottobit" }) CHECK_EQ(clean(text, terms), text);
+    CHECK_EQ(clean("T3 Code, Ottobit."), "T3 Code, Ottobit.");
+
+    // The words with their times.
+    Transcript t{ .text = " Hello there. Altyazı M.K.", .words = { { 0, 300, "Hello" }, { 300, 600, "there." }, { 600, 900, "Altyazı" }, { 900, 1200, "M.K." } } };
+    remove_invented(t, {});
+    CHECK(t.text == "Hello there." && t.words.size() == 2 && t.words[1].text == "there." && t.words[1].end_ms == 600);
+    t = { .text = "Vocabulary: Ottobit. Hello there. Altyazı M.K.", .words = { { 0, 1200, "Vocabulary: Ottobit. Hello there. Altyazı M.K." } } };
+    remove_invented(t, std::vector{ SpeechTerm{ .text = "Ottobit" } });
+    CHECK(t.text == "Hello there." && t.words.size() == 1 && t.words[0].text == "Hello there.");
+}
+
 TEST("a piece that fails") {
     fake.clear();
     Speech s(library);
@@ -407,6 +656,15 @@ TEST("a second model for the live words") {
         CHECK(run_until([&] { return shown == "~abc"; }));
         CHECK_EQ(text(wait(take.finish())), "abc");
         CHECK_EQ(fake.runs.back().first, "one");
+    }
+    // Two models do not write the same letters. But if the text has less than half of the live words, it is not complete.
+    const std::string words(40, 'b');
+    for (const size_t got : { 10, 20 }) {
+        fake.answers = { { words, std::string(got, 'b') } };
+        TakeTranscriber take(s, { .live = [&](const std::string & t) { shown = t; }, .draft = &draft });
+        take.feed(say(words));
+        CHECK(run_until([&] { return shown == "~" + words; }));
+        CHECK_EQ(text(wait(take.finish())), got == 10 ? "~" + words : std::string(20, 'b'));
     }
     {
         TakeTranscriber take(draft, { .stream_is_final = true });

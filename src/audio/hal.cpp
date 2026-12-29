@@ -2,6 +2,7 @@
 
 #include <Block.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/pwr_mgt/IOPM.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -30,6 +31,33 @@ Watch::Watch(AudioObjectID object, AudioObjectPropertySelector what, Fn<void()> 
 Watch::~Watch() {
     AudioObjectRemovePropertyListenerBlock(object_, &what_, dispatch_get_main_queue(), block_);
     Block_release(block_);
+}
+
+static io_service_t power_service() { return IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain")); }
+
+bool lid_is_closed() {
+    const io_service_t power = power_service();
+    const auto         state = static_cast<CFBooleanRef>(IORegistryEntryCreateCFProperty(power, CFSTR(kAppleClamshellStateKey), nullptr, 0));
+    IOObjectRelease(power);
+    if (!state) return false;  // This Mac has no lid.
+    const bool closed = CFBooleanGetValue(state);
+    CFRelease(state);
+    return closed;
+}
+LidWatch::LidWatch(Fn<void()> changed) : changed_(std::move(changed)), port_(IONotificationPortCreate(kIOMainPortDefault)) {
+    IONotificationPortSetDispatchQueue(port_, dispatch_get_main_queue());
+    const io_service_t power = power_service();
+    IOServiceAddInterestNotification(
+        port_, power, kIOGeneralInterest,
+        [](void * self, io_service_t, natural_t message, void *) {
+            if (message == kIOPMMessageClamshellStateChange) static_cast<LidWatch *>(self)->changed_();
+        },
+        this, &notification_);
+    IOObjectRelease(power);
+}
+LidWatch::~LidWatch() {
+    IOObjectRelease(notification_);
+    IONotificationPortDestroy(port_);
 }
 
 void write_mono(const AudioBufferList & in, Tape & tape) {

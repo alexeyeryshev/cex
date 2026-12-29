@@ -31,7 +31,7 @@ struct HistoryActions {
     // The user corrected a word after a paste. The page offers a rule for it until the user answers.
     std::function<std::optional<Correction>()> correction        = [] { return std::nullopt; };
     std::function<void()>                      forget_correction = [] {};
-    std::function<bool()>                      can_import        = [] { return false; };  // The data of Hex 3 exists.
+    std::function<bool()>                      can_import        = [] { return false; };  // This Mac has data of Hex 3 or Hex 4.
     std::function<void(std::function<void(const std::string & note)> done)> import_hex   = [](const auto &) {};
     std::function<std::vector<std::string>(const FilePanel &)>              choose_files = cex::choose_files;
     std::function<Result<>(Player &, const std::string & path)>             play         = [](Player & p, const std::string & path) { return p.play(path); };

@@ -8,7 +8,7 @@
 // The program has no microphone, no network, and no history.
 #pragma once
 #include "../asr/engine.hpp"
-#include "../audio/blocks.hpp"
+#include "../audio/pauses.hpp"
 #include "phrases.hpp"
 
 namespace cex::listen {
@@ -17,6 +17,21 @@ inline constexpr size_t kFrame    = 160;             // 10 ms.
 inline constexpr size_t kLongest  = 12 * 16'000;     // A longer phrase is not a command.
 inline constexpr size_t kLeadIn   = 3'840;           // The sound before the voice starts: the first consonants.
 inline constexpr size_t kMinVoice = 640;
+
+// Compares the level with the noise of the room and with the voice of the speaker. A command comes from a clear voice, and a
+// quiet sound must not start a phrase. So these rules have fixed levels, unlike the ones of a dictation.
+class LevelGate {
+  public:
+    struct Flags {
+        bool speech = false, quiet = false;
+    };
+    void  begin() { voice_ = 0; }            // A new phrase.
+    void  learn(float rms, size_t samples);  // The sound of the room between two phrases.
+    Flags add(float rms, size_t samples);
+
+  private:
+    float room_ = 0.010f, voice_ = 0;
+};
 
 // Cuts the audio into phrases.
 class Gate {
@@ -30,7 +45,7 @@ class Gate {
     size_t             release = 0;            // The silence that ends the phrase.
 
   private:
-    VoiceGate          level_;
+    LevelGate          level_;
     std::vector<float> before_;
 };
 

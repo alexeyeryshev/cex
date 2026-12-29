@@ -104,7 +104,7 @@ Task<> Pins::load(std::string path) {
         if (ui.handling() && ui.event().kind == Event::Kind::down) p->window->show();  // Takes the keyboard.
         p->view.draw(ui);
     });
-    const auto follow = [w = pin->window.get()] { w->set_theme(make_theme(system_is_dark(), false)); };
+    const auto follow = [w = pin->window.get()] { w->set_theme(make_theme(system_is_dark())); };
     follow(), pin->appearance = on_system_appearance(follow);
     pin->window->set_alpha(0), pin->window->show(false), pin->window->set_alpha(1, 160ms);
 }

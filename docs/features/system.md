@@ -13,7 +13,9 @@ that nobody ran it on a Mac: the run asks the user, makes a sound, takes the foc
 | Status of a permission | Microphone, accessibility, input monitoring, screen recording, system audio, calendar. The answer `granted` stays, because each question to macOS takes 2 ms. | done | Test; measured with the real functions |
 | Watch of the permissions | macOS sends no message after a change. One timer for all views looks once each second, only while a view holds the watch. | done | Test |
 | Question for a permission | Shows the question of macOS. If the user answered before, it opens the correct page of the System Settings. | done | Not run |
+| The right to press keys | macOS 27.3 gives it in the list "System & App Protection Override". A question puts Cex under "Recently Requested" there. macOS can report the accessibility permission without this right, so Cex tests the right itself. | done | Test with a library that plays the answers of macOS; the real list: not run |
 | Repair of a permission | After an update with another signature: deletes the old answer with `tccutil`, then asks again. | done | Not run |
+| Nobody at the Mac | The display sleeps, the screen is locked, another user has the screen, or the Mac sleeps. Then the microphone closes, because an open microphone keeps an idle Mac awake. | done | Test with a fake state; the messages of macOS: not run |
 | App in front | Name, bundle id, and process id, and a signal after each change. | done | Measured; the signal: not run |
 | Running apps | The apps with a Dock icon. | done | Measured |
 | Activation | By bundle id or by process id. | done | Test for missing apps; a real app: not run |

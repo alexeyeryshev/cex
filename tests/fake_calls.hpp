@@ -37,6 +37,7 @@ struct FakeMac {
     std::vector<Clock::time_point>              reads;  // Of pages.
     std::vector<std::string>                    urls, opened;
     bool                                        allowed = true, microphone = true;  // The permission for the calendar, and the sound.
+    bool                                        hears   = true;                     // The permission for the sound of other apps.
     bool                                        slow    = false;                    // The speech model does not answer.
     std::array<Fn<void(const AudioBlock &)>, 2> sound;
 
@@ -58,6 +59,7 @@ struct FakeMac {
         .huddle           = [this](auto f) { return huddle.connect(std::move(f)); },
         .calendar         = [this](auto f) { return calendar.connect(std::move(f)); },
         .calendar_allowed = [this] { return allowed; },
+        .sound_allowed    = [this] { return hears; },
         .open_url         = [this](const std::string & url) { urls.push_back(url); },
         .now              = [this] { return now; },
         .now_ms           = [this] { return wall(); },

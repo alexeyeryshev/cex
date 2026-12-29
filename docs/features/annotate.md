@@ -50,14 +50,16 @@ nobody ran it: it shows a window, reads the keys of other apps, records the scre
 
 | Feature | How it behaves (short) | State | Checked with |
 | --- | --- | --- | --- |
-| States | Recording, processing, saved, sending, sent, and error. The glass changes its width, and the content dissolves. | done | Test of each size; pictures |
+| States | Recording, processing, saved, sending, sent, and error. The glass springs to the size of each state, and the content dissolves into the next one. | done | Test of each size; pictures |
+| Next state during a motion | The glass goes on from its size and its speed, and the old content dissolves in its middle. An open list closes together with the glass. Nothing jumps or blinks, and a part that comes or goes takes no clicks. | done | Test of each frame; pictures of the same moments |
+| Light | The light of the live words on the edge of the glass: red and brighter with the voice, around the glass while the island works, and green for a moment after a delivery. | done | Test; pictures |
 | Recording | The time, the voice, and the buttons "Draw", "Finish", and "Discard Recording". The last one asks, and no answer means "Keep". | done | Test; pictures |
 | Saved | The words, the contact sheet, and "Copy", or "Send to" with the suggestion. | done | Test; pictures |
 | List "Send to" | Search, arrow keys, Return, Shift and Return for "always", the wheel, and the switch "Always send from …". | done | Test; pictures |
 | Sent | "Undo" with a ring for the time that is left, and "Always…". | done | Test; pictures |
 | Editor "Always…" | The place of the rule, and a session or a folder. It saves, changes, and removes a rule. | done | Test; pictures |
 | Time | A state goes away after some seconds, but not while the pointer is on it or a sheet is open. | done | Test |
-| Window | It stays above other apps, does not take the focus, and is not in captures. The user can move it. Clicks next to the glass go through. | done | Not run |
+| Window | It stays above the menus and the status panels of other apps, as the ink does. It does not take the focus, and it is not in captures. The user can move it. Clicks next to the glass go through. | done | Not run |
 | Reduced motion | No motion of the walls, and no blur. | done | Not run |
 | VoiceOver | Each control has its label, and the texts have nodes. | done | Test |
 
@@ -74,7 +76,7 @@ nobody ran it: it shows a window, reads the keys of other apps, records the scre
 | Contact sheet | All pictures in order, at most 4096 pixels high. | done | Test; pictures |
 | Summary | The text for the agent. A text from another app cannot look like the first line of a summary. | done | Test, compared |
 | Clipboard | A new package puts its summary there. | done | Test with a fake clipboard |
-| Retention | `cex annotate prune` deletes movies and sound after 14 days, and packages after 30 days. Pinned ones stay. The app does not do this by itself, as in Hex 4. | done | Test |
+| Retention | `cex annotate prune` shows what is old enough: movies and sound after 14 days, and packages after 30 days. With `--apply`, it deletes them. Pinned ones stay. The app does not do this by itself, as in Hex 4. | done | Test |
 
 ## The router
 
@@ -123,6 +125,8 @@ On an Apple M5 Pro with macOS 27.3, with generated frames, a voice of `say`, and
 | The same for a screen of 5120 × 2880 | 842 to 967 ms: movie 101 to 218 ms, speech 41 to 49 ms, six pictures and files 699 to 700 ms |
 | Five pictures and the sheet alone, 3024 × 1964 | 501 to 536 ms and 0.4 s of CPU time (Hex 4: 552 to 579 ms and 0.7 s) |
 | Ink on the main thread for each frame | 0.04 to 0.3 ms, and the laser 0.25 ms; the layers 0.13 ms |
+| Light on the edge of the island | 0.7 to 0.8 ms of CPU time for each frame |
+| Content that dissolves on the island | 0.2 to 0.3 ms for each frame, or 2.7 to 6.2 ms for the list "Send to" |
 | A phrase of voice control | 8 ms in the model |
 | List of 300 annotations | 11 ms |
 | Before the first capture, and after the last step | No window, no timer, no event monitor |
@@ -138,12 +142,16 @@ Most of the time goes to the frames, because the movie has one complete frame ea
 - The model loads at the start of the capture, not at its end.
 - The microphone can come back after a gap. Hex 4 ends the sound there.
 - The crop of a picture always contains its marks.
-- The walls of the island move without a bounce, and the search field is a text field of macOS.
+- The search field of the island is a text field of macOS.
 - Another annotation can go out while one delivery runs. Hex 4 refuses it.
 - A damaged session list means "No open sessions". A list can have 4 MB, not 1 MB.
 - If OpenCode gives no list, the card on the Captures page has one text for each cause: "OpenCode server not reachable".
 - A `kind` or a `shape` with spaces around it is another word for Cex. Hex 4 ignores these spaces.
 - `null` is a correct value for each member of `annotation.json`. Numbers have the form `400`, not `400.0`. A number that is
   too large for the format is an error.
+- A time with a fraction, such as `1.5` or `1000.0`, is correct for Cex. Hex 4 refuses the file.
+- If `summary.md` is empty, Cex writes the summary again from the annotation before it sends it. Hex 4 sends an empty text.
+- Cex sends an annotation with a slash in its id. Hex 4 refuses it.
+- If one value in `annotation-router/config.json` is wrong, Cex keeps the other values. Hex 4 ignores the whole file.
 - A file that ends too early gives "invalid annotation payload", not "unterminated package JSON". `cex annotate seek 0x10` works.
 - `--port` without a number prints a message, not only the exit code.

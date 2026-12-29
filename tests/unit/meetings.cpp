@@ -10,11 +10,13 @@
 #include "meetings/meetings.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <fcntl.h>
 #include <numbers>
 #include <ranges>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 namespace cex {
@@ -247,6 +249,21 @@ TEST("library: old meetings") {
     CHECK(ids(Retention::week, end + 2 * kDay) == "" && ids(Retention::day, end + 2 * kDay) == "ad" && ids(Retention::off, end + 6 * kDay) == "d" && ids(Retention::forever, end + 999 * kDay) == "");
 }
 
+TEST("library: the meetings that wait for their transcript") {
+    using enum MeetingStatus;
+    const Meeting open{ .id = "a", .status = interrupted, .created_at_ms = kLate };
+    const auto    waits = [&](auto change, Retention keep = Retention::week, int64_t days = 1) {
+        Meeting m = open;
+        change(m);
+        return unfinished_meetings({ &m, 1 }, keep, kLate + days * kDay).size() == 1;
+    };
+    const auto same = [](Meeting &) {};
+    CHECK(waits(same) && !waits(same, Retention::week, 8) && !waits(same, Retention::off, 8) && waits(same, Retention::forever, 999));
+    CHECK(!waits([](Meeting & m) { m.status = complete; }) && !waits([](Meeting & m) { m.status = failed; }) && !waits([](Meeting & m) { m.error = "no"; }));
+    CHECK(!waits([](Meeting & m) { m.in_progress = true; }) && !waits([](Meeting & m) { m.imported = true; }) && !waits([](Meeting & m) { m.audio_removed_at_ms = 1; }));
+    CHECK(!waits([](Meeting & m) { m.retention_applies = false; }));  // A copy from Hex stays as it is.
+}
+
 TEST("library: the meetings of Hex") {
     const TempFolder     dir;
     const MeetingLibrary hex{ .root = dir / "hex", .exports = dir / "hex-exports" }, library{ .root = dir / "cex" };
@@ -303,6 +320,13 @@ TEST("search: stems, one wrong letter, and the order") {
     for (const auto & [query, hits] : kCases) CHECK_EQ(find(query), hits);
     CHECK(find("paraket", true) == "1@1000:Them" && index.search("track", true, 1).size() == 1);
     CHECK(index.search("friday")[0].title == "Planning" && index.search("friday")[0].snippet == "We ship on Friday." && index.search("friday")[0].score > 0);
+
+    // Hits with the same score: the newest meeting first, and in a meeting the first passage first.
+    MeetingIndex same;
+    for (const char * id : { "1", "3", "2" }) same.add({ .id = id }, std::vector{ line(kSystem, 0, 900, "Ship it."), line(kMic, 5000, 5900, "Ship it.") });
+    const auto order = [&](size_t limit) { return join(same.search("ship", false, limit) | std::views::transform([](const MeetingHit & h) { return std::format("{}@{}", h.meeting_id, h.start_ms); }), " "); };
+    CHECK_EQ(order(25), "3@0 3@5000 2@0 2@5000 1@0 1@5000");
+    CHECK(order(3) == "3@0 3@5000 2@0" && order(0).empty());
 }
 
 // --- The sound ----------------------------------------------------------------------------------------------
@@ -444,6 +468,14 @@ TEST("the sound file of a track") {
     CHECK(all.size() == 48'503 && same(std::span(all).first(1000), std::span(sound).first(1000), 1e-4f) && same(std::span(all).subspan(1500, 47'000), std::span(sound).subspan(1000), 1e-4f));
     CHECK(std::ranges::all_of(std::span(all).subspan(1000, 500), [](float v) { return v == 0; }) && !track->read(48'000, 49'000));
     CHECK(!TrackWriter::create("/dev/null/x.wav"));
+
+    // A crash can leave half a sample at the end, and a header that does not know the last sound.
+    std::string bytes = text_of(dir / "track.wav") + 'x';
+    std::ranges::fill(std::span(bytes).subspan(40, 4), '\0');
+    CHECK(write_file(dir / "cut.wav", bytes));
+    auto cut = TrackWriter::open(dir / "cut.wav");
+    CHECK(cut && cut->samples() == 48'503 && read_audio(dir / "cut.wav") == all && cut->add(sound) && cut->samples() == 96'503);
+    CHECK(write_file(dir / "short.wav", "RIFF") && TrackWriter::open(dir / "short.wav")->samples() == 0 && !TrackWriter::open(dir / "missing.wav"));
 }
 
 // --- One recording ------------------------------------------------------------------------------------------
@@ -622,13 +654,19 @@ struct App {
     std::vector<std::string> trashed;
     Result<std::string>      words = "Hello there.";
     bool                     slow  = false;  // The model does not answer.
-    int                      runs = 0, cancels = 0, changes = 0;
+    int                      runs = 0, running = 0, cancels = 0, changes = 0;
     std::vector<Meeting>     saved;
     std::optional<Meetings>  meetings;
     Subscription             on_change, on_saved;
 
     App() {
         ::setenv("CEX_HOME", dir.path.c_str(), 1);
+        restart();
+    }
+    // The app ends in an orderly way, and starts again. The end of a process frees the lock of its meeting. Here, the old work must end first.
+    void restart() {
+        meetings.reset();
+        CHECK(run_until([&] { return !running; }));
         meetings.emplace(settings, MeetingHost{
             .listen = [this](MeetingTrack t, Fn<void(const AudioBlock &)> block, Fn<void(const std::string &)> lost) -> Result<std::shared_ptr<void>> {
                 auto & s = sources[std::to_underlying(t)];
@@ -643,9 +681,10 @@ struct App {
         on_saved  = meetings->saved.connect([this](const Meeting & m) { saved.push_back(m); });
     }
     Task<Result<std::string>> transcribe(Pcm, std::stop_token stop) {
-        ++runs;
+        ++runs, ++running;
         do co_await sleep(1ms);
         while (slow && !stop.stop_requested());
+        --running;
         if (stop.stop_requested()) ++cancels;
         co_return stop.stop_requested() ? Result<std::string>(std::unexpected(kCancelled)) : words;
     }
@@ -667,15 +706,15 @@ struct App {
 TEST("meetings: start, words during the meeting, stop, and the next meeting") {
     App  app;
     auto & meetings = *app.meetings;
-    float  level    = 0;
-    const auto _    = meetings.level.connect([&](float v) { level = std::max(level, v); });
+    float  you = 0, call = 0;
+    const auto _    = meetings.level.connect([&](float a, float b) { you = std::max(you, a), call = std::max(call, b); });
     CHECK(!meetings.current() && !meetings.stop());
     const auto id = meetings.start({ .app = "Zoom" });
     CHECK(id && meetings.recording() && app.listens(kMic) && app.listens(kSystem) && meetings.current()->title.starts_with("Zoom call — ") && meetings.current()->title_source == TitleSource::call);
     CHECK_EQ(meetings.start().error().message, "meeting recorder is busy (recording)");
     app.play(kSystem, silence(1) + voice(6) + silence(1) + voice(1));
     app.play(kMic, silence(9));
-    CHECK(run_until([&] { return meetings.current_lines().size() == 1; }) && meetings.recording() && level > .1f);  // The text comes before the end.
+    CHECK(run_until([&] { return meetings.current_lines().size() == 1; }) && meetings.recording() && call > .1f && you == 0);  // The text comes before the end.
     CHECK(meetings.current()->transcript == TranscriptKind::rolling);
     CHECK(meetings.stop() == *id && !app.listens(kMic) && !meetings.recording() && meetings.current()->status == MeetingStatus::transcribing && !meetings.stop());
     CHECK(app.wait_saved() && app.saved[0].id == *id && !meetings.current() && meetings.current_lines().empty());
@@ -769,6 +808,159 @@ TEST("meetings: no model, and the end of the app") {
     CHECK(m && m->status == MeetingStatus::interrupted && !m->in_progress && m->microphone.samples >= kSampleRate && !app.listens(kMic));
 }
 
+// Puts the files of a recording into the library of the app as they are now. This is what a crash leaves.
+std::string crash(const App & app, const MeetingRecording & r) {
+    const std::string to = app.meetings->library().root + '/' + r.meeting().id;
+    CHECK(make_folders(to));
+    for (const auto & f : list_folder(r.meeting().folder))
+        if (!f.name.starts_with('.')) CHECK(write_file(to + '/' + f.name, text_of(r.meeting().folder + '/' + f.name)));
+    return to;
+}
+bool is(const App & app, size_t at, MeetingStatus status) { return at < app.meetings->list().size() && app.meetings->list()[at].status == status && !app.meetings->list()[at].in_progress; }
+
+TEST("meetings: the transcript after a crash") {
+    // The same sound two times: one recording ends, and the other one has a crash.
+    const auto system = silence(1) + voice(7) + silence(1.5) + voice(2) + silence(1), mic = silence(9) + voice(1.2, .3, 510) + silence(.5);
+    Take       whole, cut;
+    for (Take * t : { &whole, &cut }) t->recording.add(kSystem, system), t->recording.add(kMic, mic);
+    whole.recording.end(now_ms());
+    whole.recognize(kSay("Hello there."));
+    whole.finish();
+    const auto part = cut.recording.next();
+    cut.recording.done(Result<std::string>("A draft."), {});
+
+    App               app;
+    const std::string folder = crash(app, cut.recording), sound = text_of(folder + "/system.wav");
+    CHECK(part && write_file(folder + "/system.wav", sound + 'x'));  // Half a sample.
+    const auto before = app.meetings->library().load(folder);
+    CHECK(before->status == MeetingStatus::interrupted && texts(app.meetings->library().lines(*before)) == "A draft." && app.changes == 0);
+
+    app.meetings->recover();
+    CHECK(run_until([&] { return is(app, 0, MeetingStatus::complete); }) && app.saved.empty() && !app.meetings->current());
+    const Meeting m     = app.meetings->list()[0];
+    const auto    lines = app.meetings->library().lines(m);
+    CHECK(lines == whole.library.lines(whole.recording.meeting()) && lines.size() == 3);
+    CHECK(m.title == "Sync" && m.system.samples == std::ssize(system) && m.microphone.samples == std::ssize(mic) && m.duration_ms == 12'500 && m.ended_at_ms == m.created_at_ms + 12'500);
+    CHECK(m.error.empty() && m.warning.empty() && m.microphone.warning.empty() && text_of(m.export_path).contains("Hello there."));
+    CHECK(!file_exists(folder + "/transcript.rolling.ndjson") && !file_exists(folder + "/.recovery"));
+    CHECK(read_audio(folder + "/system.wav")->size() == system.size());
+
+    // The next start of the app has nothing to do.
+    const int runs = app.runs;
+    app.restart();
+    app.meetings->recover();
+    CHECK(!run_until([&] { return app.runs > runs; }, .05));
+}
+
+TEST("meetings: readers do not stop the recovery") {
+    App              app;
+    std::atomic_bool ends = false;
+    Take             t;
+    t.recording.add(kSystem, voice(.5));
+    const std::string folder = crash(app, t.recording);
+    CHECK(write_file(folder + "/.writer", ""));
+    std::vector<std::thread> readers;  // Each one takes the lock for a moment, again and again.
+    for (int i = 0; i < 3; ++i) readers.emplace_back([&] {
+        while (!ends) (void) MeetingLibrary{ .root = app.dir / "meetings", .exports = {} }.load(folder);
+    });
+    for (int i = 0; i < 20; ++i) {
+        auto again = MeetingRecording::resume(*app.meetings->library().load(folder));
+        CHECK(again && !MeetingRecording::resume(again->meeting()));  // Only one recording can have it.
+        again->interrupt(now_ms());
+    }
+    ends = true;
+    for (auto & r : readers) r.join();
+}
+
+TEST("meetings: the transcript after the end of the app") {
+    App app;
+    CHECK(app.meetings->start({ .app = "Zoom" }));
+    app.play(kSystem, voice(7) + silence(1));
+    app.play(kMic, silence(3) + voice(1));
+    app.restart();
+    CHECK(app.meetings->library().find("latest")->status == MeetingStatus::interrupted);
+    app.meetings->recover();
+    CHECK(run_until([&] { return is(app, 0, MeetingStatus::complete); }) && app.meetings->library().lines(app.meetings->list()[0]).size() == 2);
+    CHECK(app.meetings->list()[0].app == "Zoom" && app.meetings->list()[0].duration_ms == 8000 && app.saved.empty());
+
+    // The app ends again while it makes the transcript. This is not a crash, so the next start tries it again, as often as it wants.
+    ::usleep(2000);
+    CHECK(app.meetings->start());
+    app.play(kSystem, voice(7) + silence(1) + voice(7));
+    app.slow = true;
+    for (int i = 0; i < 3; ++i) {
+        const int runs = app.runs;
+        app.restart();
+        app.meetings->recover();
+        CHECK(run_until([&] { return app.runs > runs; }) && app.meetings->library().find("latest")->status == MeetingStatus::transcribing && app.meetings->library().find("latest")->in_progress);
+    }
+    app.slow = false;
+    CHECK(run_until([&] { return is(app, 0, MeetingStatus::complete); }) && app.meetings->library().lines(app.meetings->list()[0]).size() == 2);
+}
+
+TEST("meetings: an old meeting waits for everything else") {
+    App  app;
+    Take t;
+    t.recording.add(kSystem, voice(7) + silence(1) + voice(2));
+    const auto folder = crash(app, t.recording);
+    const auto state  = [&] { return app.meetings->library().load(folder)->status; };
+
+    // A dictation, before it and in the middle.
+    app.slow = true;
+    app.meetings->dictation(true, true);
+    app.meetings->recover();
+    CHECK(!run_until([&] { return app.runs > 0; }, .05));
+    app.meetings->dictation(false, false);
+    CHECK(run_until([&] { return app.runs == 1; }));
+    app.meetings->dictation(true, true);
+    CHECK(run_until([&] { return app.cancels == 1; }) && !run_until([&] { return app.runs > 1; }, .05) && state() == MeetingStatus::transcribing);
+    app.meetings->dictation(false, false);
+    CHECK(run_until([&] { return app.runs == 2; }));
+
+    // A new recording starts at once. Its words come first, and the old meeting continues after it.
+    ::usleep(2000);
+    const auto id = app.meetings->start({ .title = "New" });
+    CHECK(id && app.meetings->recording() && app.meetings->current()->id == *id);
+    app.slow = false;
+    app.play(kMic, voice(7) + silence(1));
+    CHECK(run_until([&] { return app.meetings->current_lines().size() == 1; }) && app.meetings->current_lines()[0].track == kMic);
+    CHECK(!run_until([&] { return state() == MeetingStatus::complete; }, .05));
+    CHECK(app.meetings->stop() && app.wait_saved() && app.saved[0].id == *id);
+    CHECK(run_until([&] { return is(app, 0, MeetingStatus::complete) && is(app, 1, MeetingStatus::complete); }) && app.saved.size() == 1);
+    CHECK(app.meetings->list()[1].folder == folder && app.meetings->library().lines(app.meetings->list()[1]).size() == 2 && !app.meetings->current());
+}
+
+TEST("meetings: a transcript that never works") {
+    const auto recorded = [](App & app, const std::vector<float> & sound) {
+        Take t;
+        ::usleep(2000);  // Another id.
+        t.recording = *MeetingRecording::create(t.dir / "other", new_meeting({}));
+        t.recording.add(kSystem, sound);
+        return crash(app, t.recording);
+    };
+    // The app had a crash two times in this work. A third time does not help.
+    App        app;
+    const auto bad = recorded(app, voice(1)), good = recorded(app, voice(1)), empty = recorded(app, {});
+    CHECK(write_file(bad + "/.recovery", "..") && write_file(good + "/.recovery", "."));
+    const auto load = [&](const std::string & folder) { return *app.meetings->library().load(folder); };
+    app.meetings->recover();
+    CHECK(run_until([&] { return load(empty).status == MeetingStatus::failed; }) && app.runs == 1);
+    CHECK(load(bad).status == MeetingStatus::interrupted && load(bad).error == "recovery did not finish" && load(good).status == MeetingStatus::complete);
+    CHECK_EQ(load(empty).error, "No meeting audio was captured");
+    for (const auto & folder : { bad, good, empty }) CHECK(!file_exists(folder + "/.recovery"));
+
+    // Without a model, the meeting waits for the next start.
+    const auto later = recorded(app, voice(1));
+    app.words        = std::unexpected(kNoSpeechModel);
+    app.meetings->recover();
+    CHECK(run_until([&] { return app.runs == 2; }) && run_until([&] { return !load(later).in_progress; }));
+    CHECK(load(later).status == MeetingStatus::interrupted && load(later).error.empty() && !file_exists(later + "/.recovery"));
+    app.words = "Hello there.";
+    app.restart();
+    app.meetings->recover();
+    CHECK(run_until([&] { return load(later).status == MeetingStatus::complete; }) && app.runs == 3);
+}
+
 TEST("meetings: the names of the voices, and the library") {
     App    app;
     auto & meetings = *app.meetings;
@@ -800,6 +992,19 @@ TEST("meetings: the names of the voices, and the library") {
     save(meetings.library(), { .id = "older", .created_at_ms = now_ms() - 9 * kDay, .retention_applies = false }, {});
     meetings.refresh();
     CHECK(run_until([&] { return meetings.list().size() == 3; }) && meetings.list()[2].id == "older" && !file_exists(app.dir / "meetings/old"));
+
+    // The Markdown file goes away with an old meeting, but not from a folder that the user selected. The Trash command takes both.
+    const auto old = [&](const std::string & id) { return save(meetings.library(), { .id = id, .created_at_ms = now_ms() - 8 * kDay }, {}).export_path; };
+    const auto own = old("own");
+    CHECK(app.settings.update([&](Settings & s) { s.meetings_output_folder = app.dir / "notes"; }));
+    const auto notes = old("notes");
+    CHECK(file_exists(own) && notes.starts_with(app.dir / "notes/"));
+    meetings.refresh();
+    CHECK(run_until([&] { return !file_exists(own); }) && !file_exists(app.dir / "meetings/notes") && !file_exists(app.dir / "meetings/own") && file_exists(notes));
+    CHECK(app.settings.update([&](Settings & s) { s.meetings_retention = Retention::forever; }));
+    const auto kept = old("kept");
+    meetings.refresh();
+    CHECK(run_until([&] { return std::ranges::contains(meetings.list(), "kept", &Meeting::id); }) && file_exists(kept) && meetings.remove("kept") && !file_exists(kept));
 }
 
 // A model that answers with its options and the length of the sound.
@@ -856,7 +1061,7 @@ TEST("meetings: the control commands") {
     app.play(kMic, voice(1));
     CHECK(app.reply("stop " + id) == std::format("ok stopped id={} state=transcribing", id));
     CHECK(app.reply("stop") == "ok The meeting is already transcribing" && app.reply("start").starts_with("err busy: ") && app.wait_saved());
-    CHECK(app.reply("list").contains(" — Weekly sync\n") && app.reply("show").contains("Hello there.") && app.reply("show --json").contains(R"("text":"Hello there.")"));
+    CHECK(app.reply("list").contains(" — Weekly sync\n") && app.reply("list x").starts_with("err usage: ") && app.reply("show").contains("Hello there.") && app.reply("show --json").contains(R"("text":"Hello there.")"));
     CHECK(app.reply("search hello") == std::format("{} [00:00] Weekly sync — You: Hello there.\n", id) && app.reply("search nothing --json") == "[]\n");
 }
 
@@ -940,6 +1145,10 @@ TEST("mcp: the tools read a meeting") {
     CHECK(call("get_transcript", R"({"meeting_id":"latest","speaker":"me"})").contains("(You only):\n"));
     CHECK(!call("get_transcript", R"({"meeting_id":"latest","from":"13s","to":"1:00"})").contains("Welcome"));
     CHECK(call("get_transcript", R"({"meeting_id":"latest","start":40})").ends_with("No transcript entries in this range.\n"));
+    for (const char * start : { "null", "\"\\t1 s\"", "1.5", "\"0.05 m\"", "\"0.001H\"" }) {
+        const auto text = call("get_transcript", std::format(R"({{"meeting_id":"latest","start":{}}})", start));
+        CHECK(!text.starts_with("error") && text.contains("Welcome") && text.contains("rollout"));
+    }
     CHECK(call("get_meeting_notes", R"({"meeting_id":"latest"})").contains("Title: Launch Review\nSummary: Ship the checklist on Friday.\n"));
     CHECK(call("get_chapters", R"({"meeting_id":"latest"})").contains("2 chapters:\n1. 00:00–00:30 · Kickoff\n   Scope and owners.\n2. 00:30–01:05 · Rollout\n   Phased launch.\n"));
 
@@ -954,6 +1163,8 @@ TEST("mcp: the tools read a meeting") {
         { "get_transcript", R"({"meeting_id":"latest","start":"1:00","end":"0:30"})", "The range start 01:00 must be earlier than its end 00:30." },
         { "get_transcript", R"({"meeting_id":"latest","start":"9:00"})", "The range starts at 09:00, after the meeting's end at 01:05." },
         { "get_transcript", R"({"meeting_id":"latest","start":"soon"})", "Could not read the offset \"soon\"; use mm:ss, h:mm:ss, or seconds." },
+        { "get_transcript", R"({"meeting_id":"latest","start":"1e1"})", "Could not read the offset \"1e1\"; use mm:ss, h:mm:ss, or seconds." },
+        { "get_transcript", R"({"meeting_id":"latest","start":"0x1"})", "Could not read the offset \"0x1\"; use mm:ss, h:mm:ss, or seconds." },
         { "get_transcript", R"({"meeting_id":"latest","speaker":"Bo"})", "Unknown speaker \"bo\"; use \"you\", \"them\", or \"all\"." },
         { "get_transcript", R"({"meeting_id":"latest","cursor":"x"})", "Invalid cursor; pass next_cursor from the previous call." },
     };
@@ -1016,6 +1227,9 @@ TEST("commands") {
         { "list --what", 2, "error: unknown --meetings option '--what'" },
         { "list --limit", 2, "error: --limit requires N" },
         { "list --limit 501", 2, "error: --limit must be 1..500" },
+        { "list --limit 1e1", 2, "error: --limit must be 1..500" },
+        { "list --since soon", 2, "error: invalid --since time 'soon' (for example 3d, yesterday, or 2026-12-28)" },
+        { "list --until", 2, "error: --until requires TIME" },
         { "show --from 1:99", 2, "error: invalid --from offset '1:99'" },
         { "search", 2, "error: --meetings search requires a query string" },
         { "import", 2, "error: usage: --meetings import <audio> [--title T]" },
@@ -1028,7 +1242,12 @@ TEST("commands") {
         { "import /nothing.wav", 1, "error: failed to read WAV file: /nothing.wav" },
         { "import /nothing.m4a", 1, "error: could not decode audio file '/nothing.m4a'" },
         { "import-hex", 1, "error: could not locate Hex data directory; pass a meetings directory path" },
+        { "import-hex /etc/hosts", 1, "error: could not read /etc/hosts" },
         { "list --meetings-dir /nothing", 0, "No recorded meetings." },
+        { "list --since 1h", 0, "No recorded meetings." },
+        { "list --since 2025-12-14T17:01:06Z", 0, "No recorded meetings." },  // The meeting ends one second before.
+        { "list --until 2025-12-14T17:00Z", 0, "No recorded meetings." },
+        { "list --since 2025-12-14T17:01:05Z --until 2025-12-15T17:00Z --limit +5+", 0, shelf.id + "  2025-12-14 5:00 PM (01:05) · Zoom — Launch Review" },
         { "search nothing", 0, "No matching meeting passages." },
         { "search checklists --limit 1", 0, shelf.id + " [00:00] Launch Review — Summary: Launch Review Zoom Ship the checklist on Friday." },
         { "search quarterli --no-fuzzy", 0, "No matching meeting passages." },

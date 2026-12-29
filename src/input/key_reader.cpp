@@ -73,6 +73,16 @@ KeyReader::Answer KeyReader::read_button(uint32_t type, CGEventRef event, KeyEve
     return ++unseen, Answer{ e };
 }
 
+std::vector<Hotkeys::Key> KeyReader::next_keys(Mods held) const {
+    std::vector<Hotkeys::Key> out;
+    for (const Binding & b : filter.shortcuts) {
+        if (!held || !b.key || b.fn || !b.matches(held) || std::ranges::contains(out, *b.key, &Hotkeys::Key::letter)) continue;
+        for (KeyCode code = 0; code < 128; ++code)
+            if (layout.letter(code, held) == *b.key) out.push_back({ code, *b.key });
+    }
+    return out;
+}
+
 std::vector<KeyEvent> KeyReader::catch_up(uint64_t flags, const Fn<bool(KeyCode)> & is_down, Clock::time_point now) {
     std::vector<KeyEvent> out;
     KeyEvent              e{ .kind = up, .mods = mods_from_flags(flags), .time = now };

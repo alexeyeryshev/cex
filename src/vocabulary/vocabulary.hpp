@@ -46,11 +46,13 @@ class VocabularyPane final : public Pane {
     SettingsStore &              settings_;
     VocabularyServices           services_;
     List                         list_ = List::replacements;
-    std::array<ui::FieldPair, 3> drafts_;  // The text in the bar, for each list.
-    std::optional<Edit>          edit_;    // The open row.
-    std::string                  note_;    // The last result or problem. Without one, the page shows a hint.
+    std::array<ui::FieldPair, 3> drafts_;      // The text in the bar, for each list.
+    std::optional<Edit>          edit_;        // The open row.
+    std::string                  note_;        // The last result or problem. Without one, the page shows a hint.
+    std::optional<size_t>        term_rules_;  // How many rules the terms bring. Nothing after a change of the settings.
     uint64_t                     visit_  = 0;
     bool                         reveal_ = false, tap_ = false, importing_ = false;
+    Subscription                 on_settings_;
     Alive                        alive_;
 
     [[nodiscard]] ui::FieldPair &  draft() { return drafts_[std::to_underlying(list_)]; }
@@ -61,8 +63,10 @@ class VocabularyPane final : public Pane {
     void  header(ui::Ui & ui, ui::Rect page);
     void  toolbar(ui::Ui & ui, ui::Rect area);
     float entries(ui::Ui & ui, ui::Rect area, ui::Rect view, const ui::AddBar & bar);
+    float terms_note(ui::Ui & ui, ui::Rect card);
     bool  row(ui::Ui & ui, ui::Rect r, size_t i, const ui::AddBar & bar);  // True after a click on the trash.
 
+    void open_list(ui::Ui & ui, List list);
     void open_row(ui::Ui & ui, size_t row, int field);
     bool leave_row(ui::Ui & ui);  // False if the user must save or cancel first.
     void finish(ui::Ui & ui);     // Closes the open row, or empties the bar.

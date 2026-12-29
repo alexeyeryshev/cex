@@ -119,7 +119,8 @@ bitmaps have two pixels for each point.
 | Cut an area out of the frozen screen | less than 0.01 ms |
 | Write a PNG, or a JPEG with 90 % | 85 ms, or 27 ms, on a worker thread |
 | Text recognition | 25 to 60 ms for a small picture, and 125 ms for the first one after a start. macOS prepares its model for each new version of the app, which took 4 s. The very first time on this Mac, it took 29 s. |
-| Overlay | 21 ms for all of a screen with 2560 × 1440 points. A movement draws only 19 % of the screen. |
+| Overlay on a screen with 2560 × 1440 points | 2 ms for all of the screen, or 7 to 8 ms with a selected window. |
+| A movement of the pointer on the overlay | It draws only the parts that change, and never the frozen screen: 0.2 ms, 0.6 ms with the loupe, and 0.3 to 3 ms during a drag. |
 | Picture for a card | 90 ms on a worker thread |
 | Editor in a window of 1440 × 860 points | 27 ms for the first picture, then 6 ms for each movement, or 13 ms with a spotlight |
 | Export of the editor | 25 ms, or 160 ms with a backdrop or a mask, and then the time for the PNG |

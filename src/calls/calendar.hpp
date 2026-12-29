@@ -10,7 +10,8 @@
 namespace cex {
 
 struct CalendarEvent {
-    std::string id, title, url, location;
+    std::string id, title;
+    std::string link;  // To the call. Empty if the event does not name a known call service.
     int64_t     start_ms = 0, end_ms = 0;
     bool        all_day = false, free = false, cancelled = false, declined = false;
     bool        operator==(const CalendarEvent &) const = default;
@@ -26,7 +27,6 @@ int64_t next_announcement(CalendarEvents events, int64_t now_ms, std::span<const
 // The next events for the menu, at most twelve hours ahead.
 std::vector<CalendarEvent> upcoming_events(CalendarEvents events, int64_t now_ms, size_t count = 3);
 std::string                start_label(int64_t start_ms, int64_t now_ms);  // "now", "in <1m", "in 5m", "in 1h 30m".
-std::string                call_link(const CalendarEvent & event);         // Only an http(s) address. Empty if there is none.
 
 // Reads the events of the next day and a half, now and after each change, until the subscription ends. It never asks for
 // the permission. Main thread only.

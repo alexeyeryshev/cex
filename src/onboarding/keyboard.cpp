@@ -37,7 +37,7 @@ struct Colors {
         pressed = c.dark ? blend(c.raised, strong, .55f) : blend(c.layer2, line, .6f);
         cap_rim = c.dark ? blend(c.line, ui::kWhite, .05f) : c.line;
         ink     = c.dark ? blend(c.text, ui::kWhite, .18f) : blend(c.text, c.muted, .15f);
-        warm    = blend(c.ember, ui::kWhite, c.dark ? .3f : .42f);
+        warm    = c.holy ? c.accent : blend(c.ember, ui::kWhite, c.dark ? .3f : .42f);
     }
 };
 // Lays a transparent color on a solid one.

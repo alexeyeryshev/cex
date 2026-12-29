@@ -19,9 +19,10 @@ inline std::string dotted(std::initializer_list<std::string_view> parts) {
 
 // The camera in front of a meeting. It has a color in the selected row.
 inline void app_tile(ui::Ui & ui, ui::Rect r, float radius, std::string_view app, bool on) {
-    const ui::Theme & t = ui.theme();
-    ui.canvas().fill(r, !on ? t.tile_gray : lower(app).contains("zoom") ? t.tile_blue : t.accent, radius);
-    ui.canvas().symbol(r.centered({ r.w * 0.58f, r.w * 0.58f }), "video.fill", r.w / 2, on ? t.knob : t.page, ui::Weight::medium);
+    const ui::Theme & t    = ui.theme();
+    const bool        zoom = lower(app).contains("zoom");
+    ui.canvas().fill(r, !on ? t.tile_gray : zoom ? t.tile_blue : t.accent, radius);
+    ui.canvas().symbol(r.centered({ r.w * 0.58f, r.w * 0.58f }), "video.fill", r.w / 2, !on ? t.page : zoom ? t.knob : t.accent_text, ui::Weight::medium);
 }
 // An icon with a background under the pointer.
 inline bool ghost_button(ui::Ui & ui, ui::Rect r, std::string_view symbol, std::string_view tooltip, ui::Color color, ui::Here here = {}) {

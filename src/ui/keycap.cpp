@@ -140,7 +140,7 @@ void Ui::keycap(Rect r, std::string_view label, float press, std::string_view si
     const Point middle = r.center(), d{ (pointer_.x - middle.x) / r.w, (pointer_.y - middle.y) / r.h };
     const float near  = std::max(1 - d.x * d.x - d.y * d.y, 0.f);
     const auto  round = [](float v) { return std::round(v * 100) / 100; };  // Fewer new pictures while the pointer moves.
-    const KeyLook now{ { r.w / scale, r.h / scale }, scale * canvas_->scale(), travel, mix(theme_.thumb, theme_.knob, near * 0.012f), fade(theme_.accent, theme_.blood ? press : 0), theme_.card, { round(near * d.x * 0.55f), round(near * d.y * 0.4f) } };
+    const KeyLook now{ { r.w / scale, r.h / scale }, scale * canvas_->scale(), travel, mix(theme_.thumb, theme_.knob, near * 0.012f), fade(theme_.accent, theme_.skin == Skin::standard ? 0 : press), theme_.card, { round(near * d.x * 0.55f), round(near * d.y * 0.4f) } };
     const Rect around = r.inset(-kMargin * scale);
     if (pass_ == Pass::event && now.lamp != k.look.lamp) redraw(around);
     if (!canvas_->shows(around)) return;

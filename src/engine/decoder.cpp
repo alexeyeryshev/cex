@@ -195,8 +195,9 @@ int RnntDecoder::decode(const transcribe_parakeet_decoder_weights_view & w, cons
                         const transcribe_parakeet_decode_capture * capture) {
     const bool streaming = io_h && io_c && io_last_token;
     if (capture || w.head_kind != 1 || w.activation != 0 || w.pred_hidden != hidden_ || w.pred_n_layers != kLayers ||
-        w.joint_h != joint_ || w.joint_n != vocab_ || w.pred_vocab != vocab_ || !w.joint_enc_b ||
-        !w.joint_pred_b || !w.joint_out_b || n_frames <= 0)
+        w.joint_h != joint_ || w.joint_n != vocab_ || w.pred_vocab != vocab_ || w.d_enc <= 0 || !w.joint_enc_w ||
+        !w.joint_enc_b || !w.joint_pred_b || !w.joint_out_b || !w.lstm_b ||
+        std::ranges::contains(std::span(w.lstm_b, kLayers), nullptr) || n_frames <= 0)
         return -1;
 
     const size_t state = static_cast<size_t>(kLayers) * hidden_ * sizeof(float);

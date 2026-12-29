@@ -12,34 +12,68 @@ namespace cex::annotate {
 
 using namespace ui;
 using namespace ui::glass;
-using hud::clamp01, hud::kPi, hud::kTurn, hud::smooth;
+using hud::clamp01, hud::kPi, hud::kTurn;
 
 namespace {
 
 constexpr float kWidth = 648, kTop = 34, kUnder = 52, kGap = 12;  // The window has room for the shadow of the glass.
-constexpr float kRound = kPillHeight / 2, kMeter = 56.5f, kChevron = 30;
-constexpr float kMotion = 18.5f, kSwap = 26;                      // The speed of the walls, and of a part that changes.
-constexpr Color kNight = rgb(0x101014), kCheck = rgb(0x5ce07e);
+constexpr float kRound = hud::kIslandRound, kMeter = 34, kChevron = 30, kAir = 4;
+constexpr float kKeys = 3 * kButton + 2 * kPopPad + kAir;         // Draw, Finish, and Discard Recording.
+constexpr hud::Swing kLand = hud::swing(0.38f, 0.30f), kDown = hud::swing(0.11f), kUp = hud::swing(0.34f, 0.42f);
+constexpr Color kLaser = rgb(0xff2930), kCheck = rgb(0x5ce07e);
 constexpr std::string_view kSendTo = "Send to ";
 
 float always_width(bool saved) { return width(saved ? "Always" : "Always…") + (saved ? 43 : 28); }
 float undo_width() { return width("Undo") + 45; }
+float question_width() { return width("Discard") + width("Keep") + 56 + kPopPad; }
 bool  waits(Island::Show s) { return s == Island::Show::processing || s == Island::Show::sending; }
 
-void disc(Canvas & c, Point p, float r, Color color) { c.fill({ p.x - r, p.y - r, 2 * r, 2 * r }, color, r); }
+// The quiet start of a message. The rest is a name.
+std::string_view lead_of(std::string_view text) {
+    for (const std::string_view lead : { "Sent to ", "Sending to " })
+        if (text.size() > lead.size() && text.starts_with(lead)) return lead;
+    return {};
+}
+float said_width(std::string_view text) {
+    const auto lead = lead_of(text);
+    return std::ceil((lead.empty() ? 0 : text_width(lead, kLead)) + width(text.substr(lead.size())));
+}
 
-bool press(Ui & ui, Rect r, std::string_view symbol, std::string_view label, float size, Weight weight, const ControlOptions & o, Here here = {}) {
-    const Control b = control(ui, r, label, o, here);
-    glass::symbol(ui.canvas(), b.rect, symbol, size, b.ink, weight);
+bool in_round(Rect r, float radius, Point p) {
+    if (!r.contains(p)) return false;
+    const float x = std::max({ r.x + radius - p.x, p.x - r.right() + radius, 0.f }), y = std::max({ r.y + radius - p.y, p.y - r.bottom() + radius, 0.f });
+    return x * x + y * y <= radius * radius;
+}
+
+// The controls at the right end of a pill, from the right to the left. The pointer reaches each one in half of the gap to its neighbor, and the last
+// one in all of the end.
+class Row {
+  public:
+    struct Place {
+        Rect at, reach;
+    };
+    explicit Row(Rect r) : left_(r) {}
+    Place take(float w, float gap = kPopPad) {
+        const Rect at{ left_.right() - w, left_.y + kPopPad, w, kButton };
+        left_.w -= w + gap;
+        return { at, { at.x - kPopPad / 2, left_.y, w + kPopPad / 2 + std::exchange(end_, kPopPad / 2), left_.h } };
+    }
+
+  private:
+    Rect  left_;
+    float end_ = kRound;
+};
+Rect at_end(Rect bar, float w, float skip = 0) { return { bar.right() - kPopPad - skip - w, bar.y, w, bar.h }; }
+
+bool close_button(Ui & ui, const Row::Place & p, std::string_view label, Here here = {}) {
+    const Control b = control(ui, p.at, label, { .low = true, .reach = p.reach }, here);
+    glass::symbol(ui.canvas(), b.rect, "xmark", 11.5f, b.ink, Weight::semibold);
     return b.clicked;
 }
-bool close_button(Ui & ui, Rect r, Here here = {}) { return press(ui, r, "xmark", "Close", 11.5f, Weight::semibold, { .low = true }, here); }
-
-// The corners from the top left, clockwise.
-Path rounded(Rect r, float a, float b, float c, float d) {
-    constexpr float q = kPi / 2;
-    return std::move(Path().arc({ r.x + a, r.y + a }, a, 2 * q, 3 * q).arc({ r.right() - b, r.y + b }, b, 3 * q, 4 * q)
-                           .arc({ r.right() - c, r.bottom() - c }, c, 0, q).arc({ r.x + d, r.bottom() - d }, d, q, 2 * q).close());
+Control text_button(Ui & ui, const Row::Place & p, std::string_view label, Fill fill, Here here = {}) {
+    const Control b = control(ui, p.at, label, { .fill = fill, .reach = p.reach }, here);
+    ui.canvas().text(b.rect, label, kBody, b.ink, Align::center);
+    return b;
 }
 
 // An arc that turns. Its tail is transparent.
@@ -59,15 +93,11 @@ void draw_spinner(Canvas & c, Point p, double turns) {
     CGContextDrawConicGradient(cg, gradient.get(), CGPointMake(p.x, p.y), 0);
 }
 
-// Text that fades at the end of the box.
-void draw_tail(Canvas & c, Rect box, std::string_view text, const Font & font, Color color) {
-    const float w = text_width(text, font);
-    if (w <= box.w || !c.cg()) return c.text(box, text, font, color);
-    const auto layer = c.alpha(1);
-    const auto edge  = c.clip(box);
-    c.text({ box.x, box.y, w + 1, box.h }, text, font, color);
-    CGContextSetBlendMode(c.cg(), kCGBlendModeDestinationOut);
-    c.fill({ box.right() - 30, box.y, 30, box.h }, Gradient{ kClear, kBlack, true });
+// The two sheets become a check mark for a moment.
+void draw_copy(Ui & ui, Point p, bool copied, Color ink, Color done, Here here = {}) {
+    const float t = clamp01(ui.animate(copied, 26, here));
+    glass::symbol(ui.canvas(), p, "doc.on.doc", 12.5f, fade(ink, clamp01(1 - 2.2f * t)));
+    glass::tick(ui.canvas(), p, 12, copied ? (t - 0.2f) / 0.8f : 1, fade(done, copied ? 1 : clamp01(1.6f * t)));
 }
 
 }  // namespace
@@ -77,97 +107,126 @@ void draw_tail(Canvas & c, Rect box, std::string_view text, const Font & font, C
 Island::~Island() = default;
 
 void Island::place(const Screen & screen) {
-    if (window_ && screen.id == screen_.id) return;  // The next capture takes the island over.
-    window_.reset(), user_.stop(), gone_.stop();
-    faces_.clear();
-    screen_ = screen;
-    const float top = std::max(screen.visible.y, screen.frame.y + screen.notch_height) + kGap;
-    frame_ = { std::round(screen.visible.center().x - kWidth / 2), top - kTop, kWidth, kTop + kPillHeight + kUnder };
+    if (!window_ || screen.id != screen_) {  // If not, the next capture takes the island over.
+        finish();
+        screen_ = screen.id, area_ = screen.visible;
+        home_ = { std::round(area_.center().x), std::max(area_.y, screen.frame.y + screen.notch_height) + kGap };
+        x_ = { home_.x }, y_ = { home_.y };
+    }
+    rim_.prepare([this] {
+        if (window_) window_->redraw();
+    });
 }
 
 void Island::show(State s) {
     if (s.show == Show::nothing) return leave();
-    const bool same = !faces_.empty() && !leaves_ && faces_.back().state.show == s.show && faces_.back().state.text == s.text;
-    if (std::exchange(leaves_, false)) gone_.stop(), faces_.clear(), window_ ? window_->set_alpha(1) : void();
-    if (!same) {
-        Face & f = faces_.emplace_back(std::move(s), ++last_id_);
-        f.presence.value = -0.3f;  // It waits until most of the last state is gone.
-        if ((f.has_picture = !f.state.picture.empty())) start(load_picture(f.id, f.state.picture));
-        open(false);
-        asks_ = holds_ = held_ = false;
-        undo_  = std::chrono::duration<double>(f.state.undo).count(), grace_ = 25;
-        copied_ = 0;
-        still_ = reduce_motion();
+    still_ = body_.still = reduce_motion();
+    const bool stays = !faces_.empty() && !body_.leaves();
+    if (stays && faces_.back().state.show == s.show && faces_.back().state.text == s.text) {
+        Face & f = faces_.back();
+        f.state  = std::move(s);
+        if (f.state.undo == 0ms) f.undo = 0;
+        if (!can_open(f.state)) open(false);
     } else {
-        faces_.back().state = std::move(s);
-        if (faces_.back().state.undo == 0ms) undo_ = 0;
-        if (open_ && !can_open(faces_.back().state)) open(false);
+        if (stays) open(false);
+        const bool enters = faces_.empty();
+        if (body_.leaves()) body_.come_back(), gone_.stop();
+        Face & f      = faces_.emplace_back(Face{ .state = std::move(s), .id = ++last_id_, .pen = pen_ });
+        f.undo        = std::chrono::duration<double>(f.state.undo).count();
+        f.has_picture = !f.state.picture.empty();
+        f.time        = clock(elapsed());
+        f.width       = { measure(f).width() };
+        if (enters) body_.enter({ f.width.value, kPillHeight }), light_ = {}, f.presence.value = still_;
+        if (enters && !still_ && f.state.show == Show::recording) light_.launch();
+        if (f.state.show == Show::sent) light_.sent();
+        if (f.has_picture || f.state.rule) start(load(f.id, f.state.picture, f.state.rule ? f.state.rule->scopes : std::vector<router::ScopeOption>()));
+        holds_ = held_ = false;
     }
-    const Show now = faces_.back().state.show;
-    life_ = waits(now) ? 45 : now == Show::saved ? 25 : now == Show::sent ? 4 : now == Show::error ? 6.5 : 0;
+    const State & now = faces_.back().state;
+    life_ = waits(now.show) ? 45 : now.show == Show::saved ? 25 : now.show == Show::sent ? 4 : now.show == Show::error ? 6.5 : 0;
     since_.reset();
     if (!windows_) return;
+    // The sheet has room in the window before it opens.
+    tall_ = std::max(window_ ? tall_ : 0, kTop + kPillHeight + sheet_height(faces_.back()) + kUnder);
+    follow();
     if (!window_) {
         window_ = std::make_unique<Window>(WindowOptions{ .kind = WindowOptions::Kind::panel, .title = "Annotation", .frame = frame_, .clear = true, .shadow = false,
-                                                          .takes_keys = false, .above = 12, .ignores_mouse = true, .hidden_in_captures = true },
+                                                          .takes_keys = false, .above = kAboveMenus + 12, .ignores_mouse = true, .hidden_in_captures = true },
                                            [this](Ui & ui) { draw(ui); });
+        window_->set_alpha(0);
         window_->show(false);
+        deaf_ = true;
         user_ = watch_user([this](const ui::Event & e) { return watch(e); });
     }
     window_->redraw();
 }
 void Island::show_pen(Pen::Mode mode) {
-    if (std::exchange(pen_, mode) != mode && window_) window_->redraw();
-}
-Task<> Island::load_picture(uint64_t id, std::string path) {
-    const auto gone = alive_.weak();
-    co_await background();
-    Image picture = Image::load(path, 240);
-    co_await main_thread();
-    if (gone.expired()) co_return;
-    if (const auto f = std::ranges::find(faces_, id, &Face::id); f != faces_.end()) f->has_picture = static_cast<bool>(picture), f->picture = std::move(picture);
+    if (std::exchange(pen_, mode) == mode || faces_.empty()) return;
+    faces_.back().pen = mode;
     if (window_) window_->redraw();
 }
 
 void Island::leave() {
-    if (faces_.empty() || leaves_) return;
+    if (faces_.empty() || body_.leaves()) return;
     open(false);
-    leaves_ = true;
+    body_.leave();
+    if (!still_) light_.ember();
     if (!window_) return;
     window_->set_ignores_mouse(true);
-    window_->set_alpha(0, 240ms);
     window_->redraw();
-    gone_ = Timer::once(260ms, [this] { window_.reset(), user_.stop(), faces_.clear(); });
+    gone_ = Timer::once(800ms, [this] { finish(); });  // The display gives no frames while it sleeps.
+}
+void Island::finish() {
+    window_.reset(), user_.stop(), gone_.stop(), grab_.reset();
+    faces_.clear();
+    rim_.free();
 }
 void Island::close() {
     leave();
     then_ = [this] { closed(); };
 }
 void Island::open(bool on) {
-    if (open_ == on) return;
-    open_ = on;
-    icons_.clear();
-    query_.clear();
-    selected_ = top_ = 0, always_ = false;
-    if (const State & s = faces_.back().state; s.rule) scope_ = s.rule->scope, target_ = s.rule->target;
+    Face & f = faces_.back();
+    if (f.sheet.open == on) return;
+    if (on) f.sheet = { .open = true, .presence = f.sheet.presence, .scope = f.state.rule ? f.state.rule->scope : 0, .target = f.state.rule ? f.state.rule->target : 0 };
+    else f.sheet.open = false;
     if (!window_) return;
     if (!on) window_->ui().focus_none();
     window_->take_keys(on);
 }
 
-bool Island::contains(Point p) const { return window_ && pill_.moved(frame_.x, frame_.y).contains(p); }
+// Where the middle of the top edge must be, so that all of the island is on the screen.
+Point Island::goal(Size s) const {
+    const auto within = [](float v, float low, float high) { return std::clamp(v, low, std::max(low, high)); };
+    return { within(home_.x, area_.x + kGap + s.w / 2, area_.right() - kGap - s.w / 2), within(home_.y, area_.y + 4, area_.bottom() - 8 - s.h) };
+}
+// The window goes with the island. A view must not move its window while it draws.
+void Island::follow() {
+    const Rect to{ std::round(x_.value) - kWidth / 2, std::round(y_.value) - kTop, kWidth, tall_ };
+    if (std::exchange(frame_, to) == to || !window_) return;
+    on_main([this, keep = alive_.weak()] {
+        if (!keep.expired() && window_) window_->set_frame(frame_);
+    });
+}
 
-// The window takes the mouse only on the glass. A press outside of it belongs to the other app until its end.
+bool Island::contains(Point p) const { return window_ && body_.alpha.value >= 0.5f && in_round(pill_.moved(frame_.x, frame_.y), body_.radius(), p); }
+
+// The window takes the mouse only on the glass, also while the glass moves below the pointer. A press outside of it belongs to the other app until
+// its end.
+void Island::aim(Point p) {
+    if (press_ == Press::inside || body_.leaves()) return;
+    const bool over = contains(p) && press_ != Press::outside;
+    if (std::exchange(deaf_, !over) != !over) window_->set_ignores_mouse(!over);
+    if (std::exchange(holds_, over) != over) window_->ui().set_pointer(over ? Point{ p.x - frame_.x, p.y - frame_.y } : Point{ -1e6f, -1e6f }), window_->redraw();
+}
 bool Island::watch(const ui::Event & e) {
     using enum ui::Event::Kind;
-    const bool over = contains(e.at);
-    if (e.kind == ui::Event::Kind::key) return e.key == key::escape && open_ && (open(false), window_->redraw(), true);
-    if ((e.kind == down || e.kind == right_down) && !over && open_) open(false), window_->redraw();
+    const bool is_open = !faces_.empty() && faces_.back().sheet.open, over = contains(e.at);
+    if (e.kind == ui::Event::Kind::key) return e.key == key::escape && is_open && (open(false), window_->redraw(), true);
+    if ((e.kind == down || e.kind == right_down) && !over && is_open) open(false), window_->redraw();
     if (e.kind == down) press_ = over ? Press::inside : Press::outside;
     if (e.kind == up) press_ = Press::none;
-    if (press_ == Press::inside || leaves_) return false;
-    window_->set_ignores_mouse(!over || press_ == Press::outside);
-    if (!over && std::exchange(holds_, false)) window_->ui().set_pointer({ -1e6f, -1e6f }), window_->redraw();
+    aim(e.at);
     return false;
 }
 
@@ -176,181 +235,242 @@ void Island::drag(Ui & ui) {
     using enum ui::Event::Kind;
     const ui::Event & e = ui.event();
     if (!ui.handling()) return;
-    if (const bool over = pill_.contains(e.at); e.kind == move && over != holds_) holds_ = over, ui.redraw();
-    if (e.kind == down && !ui.took_event() && pill_.contains(e.at)) grab_ = e.at, ui.take_event();
+    const bool over = pill_.contains(e.at);
+    if (e.kind == ui::Event::Kind::move && over != holds_) holds_ = over, ui.redraw();
     if (e.kind == up) grab_.reset();
-    if (e.kind != move || !grab_ || !window_) return;
-    const Point  p  = screen_pointer();
-    const Rect   on = screen_at(p).visible;
-    const auto   within = [](float v, float low, float high) { return std::clamp(v, low, std::max(low, high)); };
-    frame_.x = within(p.x - grab_->x, on.x + kGap - pill_.x, on.right() - kGap - pill_.right());
-    frame_.y = within(p.y - grab_->y, on.y + 4 - pill_.y, on.bottom() - 8 - pill_.bottom());
-    window_->set_frame(frame_);
+    if (!window_) return;
+    const Point p = screen_pointer();
+    if (e.kind == down && !ui.took_event() && over) grab_ = Point{ p.x - x_.value, p.y - y_.value }, ui.take_event();
+    if (e.kind != ui::Event::Kind::move || !grab_) return;
+    area_ = screen_at(p).visible;
+    home_ = p - *grab_;
+    home_ = goal(size_of(faces_.back()));
+    x_ = { home_.x }, y_ = { home_.y };
+    follow();
 }
 
-// The window is as large as the open sheet needs. It becomes small again with the next capture.
-void Island::fit_window() {
-    if (!window_) return;
-    const float need = kTop + pill_.h + (open_ ? sheet_height(faces_.back().state) + kPillHeight - pill_.h : 0) + kUnder;
-    const float low  = screen_.visible.bottom() - 8 - (need - kUnder);
-    if (need <= frame_.h && (!open_ || frame_.y <= low)) return;
-    frame_.h = std::max(frame_.h, need);
-    if (open_) frame_.y = std::max(std::min(frame_.y, low), screen_.visible.y + 4 - kTop);
-    on_main([this, keep = alive_.weak()] {
-        if (!keep.expired() && window_) window_->set_frame(frame_);
-    });
+Task<> Island::load(uint64_t id, std::string path, std::vector<router::ScopeOption> scopes) {
+    const auto gone = alive_.weak();
+    co_await background();
+    Image picture = path.empty() ? Image() : Image::load(path, 240);
+    auto  icons   = icons_of(scopes);
+    co_await main_thread();
+    if (gone.expired()) co_return;
+    if (const auto f = std::ranges::find(faces_, id, &Face::id); f != faces_.end()) f->has_picture = static_cast<bool>(picture), f->picture = std::move(picture), f->icons = std::move(icons);
+    if (window_) window_->redraw();
 }
 
 // --- The time ----------------------------------------------------------------------------------------------------
 
 // Runs one time for each frame. The pointer and an open sheet stop the clock of the state.
 void Island::keep_time(Ui & ui) {
-    const double before = std::exchange(now_, ui.time()), dt = since_ ? now_ - before : 0;
-    const bool   held = holds_ || open_, was_held = std::exchange(held_, held), rings = undo_ > 0;
-    if (rings) (held && grace_ > 0 ? grace_ : undo_) -= dt;  // The pointer gives 25 seconds more.
-    if (rings && undo_ <= 0) life_ = faces_.back().state.rule ? 4 : 1.5;
-    if (!since_ || held || was_held || rings) since_ = now_;
-    if (undo_ > 0) ui.frame_after(held && grace_ > 0 ? std::chrono::milliseconds(static_cast<int>(grace_ * 1000) + 1) : 33ms);
-    else if (life_ > 0 && !held && !leaves_) {
-        if (const double left = *since_ + life_ - now_; left > 0) ui.frame_after(std::chrono::milliseconds(static_cast<int>(left * 1000) + 1));
-        else if (asks_) asks_ = false, life_ = 0;
-        else close();
+    const double before = std::exchange(now_, ui.time()), passed = since_ ? now_ - before : 0;
+    dt_ = frames_.step(now_, moves_);
+    if (Face & f = faces_.back(); !body_.leaves()) {
+        const bool held = holds_ || f.sheet.open, was_held = std::exchange(held_, held), rings = f.undo > 0;
+        if (rings) (held && f.grace > 0 ? f.grace : f.undo) -= passed;  // The pointer gives 25 seconds more.
+        if (rings && f.undo <= 0) life_ = f.state.rule ? 4 : 1.5;
+        if (!since_ || held || was_held || rings) since_ = now_;
+        const auto after = [&](double seconds) { ui.frame_after(std::chrono::milliseconds(static_cast<int>(seconds * 1000) + 1)); };
+        if (f.undo > 0) {
+            held && f.grace > 0 ? after(f.grace) : ui.frame_after(33ms);
+        } else if (life_ > 0 && !held) {
+            if (const double left = *since_ + life_ - now_; left > 0) after(left);
+            else if (f.asks) f.asks = false, life_ = 0;
+            else close();
+        }
+        if (now_ < f.copied) after(f.copied - now_);
+        if (f.state.show == Show::recording) {
+            const bool voice = f.meter.step(passed);
+            f.time = clock(elapsed());
+            const auto a = ui.area(pill_);
+            ui.frame_after(voice ? 16ms : still_ ? 250ms : 33ms);
+        }
     }
-    const float step = std::min(static_cast<float>(dt), 1 / 30.f);
-    for (Face & f : faces_) {
-        const bool now = f.id == last_id_;
-        if (f.presence.step(now ? 1 : 0, now ? 24 : 36, step)) ui.frame_after(0ms);
-        const Parts p = measure(f);
-        f.width = 2 * std::ceil((p.lead + p.text + p.gap + p.right) / 2 - 0.001f);
-        if (now && open_) f.width = std::max(f.width, std::min(f.state.show == Show::saved ? 400.f : 320.f, room()));
-        if (f.wide.value == 0) f.wide.value = f.width;
-        if (f.wide.step(f.width, still_ ? 1e3f : kMotion, step)) ui.frame_after(0ms);
-    }
-    std::erase_if(faces_, [&](const Face & f) { return f.id != last_id_ && f.presence.value < 0.01f; });
+    move(ui);
+    if (!body_.gone()) return;
+    if (!window_) return finish();
+    on_main([this, keep = alive_.weak()] {  // A view must not close its window.
+        if (!keep.expired() && body_.gone()) finish();
+    });
 }
+
+// Moves all springs to the next frame.
+void Island::move(Ui & ui) {
+    const bool  leaves = body_.leaves();
+    const float jump   = still_ ? 1e6f * dt_ : dt_;
+    bool        moves  = false;
+    for (Face & f : faces_) {
+        const bool now = f.id == last_id_ && !leaves;
+        moves |= f.presence.step(now || (leaves && still_ && f.id == last_id_), still_ ? hud::kFade : now ? hud::kCome : hud::kGo, dt_, 0.004f);
+        moves |= f.sheet.presence.step(now && f.sheet.open, still_ ? hud::kFade : f.sheet.open ? hud::kCome : hud::kGo, dt_, 0.004f);
+        moves |= f.badge.step(1, kLand, jump, 0.004f);
+        if (!now) continue;
+        const float to = size_of(f).w;
+        if (f.sheet.open) f.sheet.width = to;
+        moves |= f.width.step(to, hud::kWalls, jump, 0.04f);
+    }
+    std::erase_if(faces_, [&](const Face & f) { return f.id != last_id_ && (still_ || f.presence.value <= 0); });
+
+    const Face & f    = faces_.back();
+    const Size   size = size_of(f);
+    moves |= body_.step(size, dt_);
+    if (window_) {
+        const Point to = grab_ ? home_ : goal(size);
+        const bool  x = x_.step(to.x, hud::kWalls, jump, 0.04f), y = y_.step(to.y, hud::kWalls, jump, 0.04f);
+        moves |= x || y;
+        follow();
+        window_->set_alpha(body_.alpha.value);
+        aim(screen_pointer());
+    }
+    // The glass is on whole pixels, so its content is sharp while the walls move. The middle stays at its place.
+    const float px = ui.canvas().scale(), k = body_.scale.value;
+    const auto  whole = [px](float v) { return std::round(v * px) / px; };
+    const Size  glass{ 2 * whole(body_.size().w / 2), whole(body_.size().h) };
+    pill_ = { std::round(ui.size().w / 2) - glass.w / 2, whole(kTop + body_.rise.value + (1 - k) * kRound), glass.w, glass.h };
+    if (moves) ui.frame_after(0ms);
+
+    const bool records = f.state.show == Show::recording && !leaves, works = waits(f.state.show) && !leaves;
+    const auto wait    = light_.step({ .color  = f.state.show == Show::recording || waits(f.state.show) || (leaves && !still_) ? hud::IslandLight::Color::red : hud::IslandLight::Color::clear,
+                                       .level  = records ? f.meter.level() : 0,
+                                       .breath = records ? 1.f : 0.f,
+                                       .runs   = works,
+                                       .still  = still_ },
+                                     dt_);
+    if (const auto a = ui.area(pill_); wait && rim_.ready()) ui.frame_after(std::max(*wait, 16ms));
+}
+
+bool Island::spins(const State & s) const { return waits(s.show) && (still_ || !rim_.ready()); }
 
 Island::Parts Island::measure(const Face & f) const {
     const State & s    = f.state;
     const float   most = std::min(s.show == Show::saved ? 560.f : 520.f, room()), cross = kButton + kPopPad;
     Parts         p;
     if (s.show == Show::recording) {
-        p.text  = std::max(width("0:00", kClock), width(clock(elapsed()), kClock)) + 11 + kMeter;
-        p.gap   = 14;
-        p.right = asks_ ? width("Discard") + width("Keep") + 56 + 2 * kPopPad : 3 * (kButton + kPopPad);
+        p = { .lead = 21, .text = std::max(width("0:00", kClock), width(f.time, kClock)) + 11 + kMeter, .gap = 14, .right = (f.asks ? question_width() : kKeys) + kPopPad };
     } else if (s.show == Show::saved) {
         const bool        list = !s.sessions.empty();
-        const std::string said = f.has_picture && s.text == "Saved" ? "" : s.text;
-        p.lead  = f.has_picture ? 67 : 18;
+        const std::string said = f.has_picture && s.text == "Saved" ? "" : s.text;  // The picture tells it.
+        p.lead  = f.has_picture ? 64 : 18;
         p.gap   = said.empty() ? 1 : 12;
         p.right = cross + kPopPad + (list ? kButton + kPopPad + 25 + width(kSendTo, kLead) + std::min(width(s.sessions[0].name(), kStrong), 190.f) + kChevron
-                                : 46 + width("Copy") + (s.detail.empty() ? 0 : 12 + std::min(width(s.detail, kSmall), 180.f)));
+                                          : 46 + width("Copy") + (s.detail.empty() ? 0 : 12 + std::min(width(s.detail, kSmall), 180.f)));
         p.text  = said.empty() ? 0 : std::max(std::min({ width(said, kLead), 148.f, most - p.lead - p.gap - p.right }), 24.f);
+    } else if (waits(s.show) && !spins(s)) {
+        p = { .lead = 24, .text = std::min(said_width(s.text), most - 48), .gap = 24 };  // The light tells that the island works.
     } else {
-        const bool chips = s.rule || undo_ > 0;
-        if (chips || s.show == Show::error) p.gap = chips ? 14 : 8, p.right = cross + (s.rule ? always_width(s.rule->saved) + kPopPad : 0) + (undo_ > 0 ? undo_width() + kPopPad : 0);
-        p.text = std::min(width(s.text), most - p.lead - p.gap - p.right);
+        const bool chips = s.rule || f.undo > 0;
+        if (chips || s.show == Show::error) p.gap = chips ? 14 : 8, p.right = cross + (s.rule ? always_width(s.rule->saved) + kPopPad : 0) + (f.undo > 0 ? undo_width() + kPopPad : 0);
+        p.text = std::max(std::min(said_width(s.text), most - p.lead - p.gap - p.right), 0.f);
     }
     return p;
+}
+Size Island::size_of(const Face & f) const {
+    const float w = measure(f).width();
+    if (!f.sheet.open) return { w, kPillHeight };
+    return { std::max(w, std::min(f.state.show == Show::saved ? 400.f : 320.f, room())), kPillHeight + sheet_height(f) };
 }
 
 // --- The pills ---------------------------------------------------------------------------------------------------
 
 void Island::draw(Ui & ui) {
-    if (leaves_ && !window_) faces_.clear();  // Only a window can fade.
-    if (faces_.empty()) return;
-    if (!ui.drawing() && !ui.handling()) keep_time(ui);
-    const Face & last = faces_.back();
-    const float  w = ui.animate(last.width * (leaves_ ? 0.62f : 1), still_ ? 1e3f : kMotion), h = ui.animate(kPillHeight + (open_ ? sheet_height(last.state) : 0), still_ ? 1e3f : 21);
-    pill_ = { (ui.size().w - w) / 2, kTop, w, h };
-    ui.glass(pill_, { .radius = kRound, .tint = fade(kSmoke, 0.5f), .clear = true, .enter = 0.86f, .flat = fade(kSmoke, 0.8f) }, [&] {
-        const auto in = ui.canvas().clip(pill_, kRound);
-        ui.canvas().fill(pill_, fade(kSmoke, 0.22f * smooth(0, 160, h - kPillHeight)));  // The small text of a sheet needs a dark background.
-        for (Face & f : faces_) f.id == last_id_ ? ui.overlay(pill_, [&] { draw_face(ui, f, pill_, true); }) : draw_face(ui, f, pill_, false);
-    });
-    drag(ui);
-    if (ui.drawing()) fit_window();
+    const bool layout = !ui.drawing() && !ui.handling();
+    if (!faces_.empty() && layout) keep_time(ui);
+    if (!faces_.empty()) {
+        const float round = body_.radius();
+        std::optional<Canvas::Scope> faded;  // A picture of the view has no window that fades.
+        if (!window_ && body_.alpha.value < 1) faded.emplace(ui.canvas().alpha(body_.alpha.value));
+        ui.glass(pill_, hud::island_glass(round), [&] {
+            Canvas & c = ui.canvas();
+            rim_.draw(c, pill_, round, light_.glow());
+            const auto in    = c.clip(pill_, round);
+            const auto sized = c.transform({ pill_.center().x, pill_.y }, body_.scale.value, body_.scale.value);
+            for (Face & f : faces_) draw_face(ui, f);
+        });
+        drag(ui);
+    }
+    if (layout) moves_ = ui.next_frame() && *ui.next_frame() <= 66ms, dt_ = 0;
     if (const auto f = std::exchange(then_, {})) f();
 }
 
-// Content that comes or goes: it is blurred, transparent, and a little smaller.
-void Island::dissolve(Ui & ui, Rect r, Point middle, float q, float scale, const Fn<void()> & body) {
-    const float k    = still_ ? 1 : scale * (0.88f + 0.12f * q);
-    const auto  size = ui.canvas().transform(middle, k, k);
-    ui.canvas().soften(r, still_ || q >= 1 ? 0 : 12 * std::pow(1 - q, 1.35f), std::pow(q, 1.2f), body);
-}
-// A part that comes or goes while the rest of the pill stays. A part that goes gets no clicks.
-void Island::part(Ui & ui, Rect r, bool on, const Fn<void()> & body, Here here) {
-    if (const float q = clamp01(ui.animate(on, kSwap, here)); q > 0.01f) dissolve(ui, r, r.center(), q, 1, [&] { on ? ui.overlay(r, body) : body(); });
+// A part at the right end of a pill that comes or goes while the rest stays. A part that goes gets no clicks, and it keeps its place while the walls move.
+void Island::part(Ui & ui, Rect r, bool on, const Fn<void(Rect)> & body, Here here) {
+    const float q      = still_ && !on ? 0 : clamp01(hud::glide(ui, on, still_ ? hud::kFade : on ? hud::kCome : hud::kGo, dt_, here));
+    const float middle = pill_.center().x;
+    float &     place  = ui.state<float>(here);
+    if (on) place = r.x - middle;
+    if (q <= 0) return;
+    r.x = middle + place;
+    hud::content(ui, r, live_ && on && q >= 0.5f, [&] { hud::dissolve(ui.canvas(), r, r.center(), q, { .still = still_ }, [&] { body(r); }); });
 }
 
-// A new state is in the middle of the pill at its own width, while the walls still move. A change of the state moves its parts.
-void Island::draw_face(Ui & ui, Face & f, Rect pill, bool now) {
-    const float q = clamp01(f.presence.value);
-    if (q < 0.01f) return;
-    const auto  own  = ui.scope(f.id);
-    const float wide = f.wide.value;
-    const Point middle{ pill.center().x, pill.y + kRound };
-    const Rect  bar{ middle.x - wide / 2, pill.y, wide, kPillHeight }, sheet{ bar.x, bar.bottom(), wide, pill.h - kPillHeight };
-    dissolve(ui, { bar.x, bar.y, wide, pill.h }, middle, q, std::min(pill.w / wide, 1.f), [&] {
-        f.state.show == Show::recording ? draw_recording(ui, bar) : f.state.show == Show::saved ? draw_saved(ui, f, bar, pill.h) : draw_message(ui, f, bar);
-        if (sheet.h > 0.5f && can_open(f.state)) part(ui, sheet, now && open_, [&] { f.state.show == Show::saved ? draw_list(ui, f.state, sheet) : draw_editor(ui, f.state, sheet); });
+// A state is in the middle of the pill at its own width, while the walls still move. If it changes, its parts move together with the walls.
+void Island::draw_face(Ui & ui, Face & f) {
+    const bool  now = f.id == last_id_ && !body_.leaves(), rests = now && f.presence.value == 1 && f.presence.velocity == 0;
+    const auto  own = ui.scope(f.id);
+    const float q = clamp01(f.presence.value), x = pill_.center().x;
+    const Rect  bar{ x - f.width.value / 2, pill_.y, f.width.value, kPillHeight };
+    draw_sheet(ui, f, now);
+    if (q <= 0) return;
+    live_ = now && q >= 0.5f;  // It can be too early for a click, or too late.
+    hud::content(ui, bar, live_, [&] {
+        hud::dissolve(ui.canvas(), bar, { x, bar.center().y }, q, { .fit = rests ? 1 : body_.fit(bar.w), .still = still_ }, [&] {
+            f.state.show == Show::recording ? draw_recording(ui, f, bar) : f.state.show == Show::saved ? draw_saved(ui, f, bar) : draw_message(ui, f, bar);
+        });
     });
-    if (now && q < 0.5f) ui.overlay(pill, [] {});  // Too early for a click.
 }
 
-void Island::draw_recording(Ui & ui, Rect bar) {
-    Canvas &          c    = ui.canvas();
-    const std::string time = clock(elapsed());
-    const float       mid  = bar.center().y, digits = std::max(width("0:00", kClock), width(time, kClock));
-    Rect              rest = bar.inset(kPopPad);
-    {
-        const Rect  voice{ bar.x, bar.y, 40 + digits + 11 + kMeter, bar.h };
-        const auto  a     = ui.area(voice);
-        const Point orb{ bar.x + kRound, mid };
-        const float level = meter_.level(), beat = still_ ? 1 : 0.5f + 0.5f * std::cos(static_cast<float>(std::fmod(ui.time() / 1.9, 1)) * kTurn);
-        if (!ui.drawing() && !ui.handling()) ui.frame_after(meter_.step(ui.time() - std::exchange(metered_, ui.time())) ? 0ms : 66ms);
-        disc(c, orb, 7 + 4 * level, fade(kRed, 0.16f + 0.18f * level));
-        disc(c, orb, 4.5f, fade(kRed, 0.70f + 0.30f * std::max(beat, level)));
-        c.text({ bar.x + 40, bar.y, digits + 1, bar.h }, time, kClock, gray(255, kInk));
-        ui.touch(voice, { .label = "Recording", .value = time, .role = "text", .enabled = false });  // Only for VoiceOver, here and below.
-        meter_.draw(c, { bar.x + 51 + digits, mid - 12, kMeter, 24 }, { .bars = 13, .still = still_ });
-    }
-    part(ui, rest, !asks_, [&, r = rest] mutable {
-        if (press(ui, r.cut_right(kButton), "xmark", "Discard Recording", 11.5f, Weight::semibold, { .low = true })) asks_ = true, life_ = 4, since_.reset();
-        r.cut_right(kPopPad);
-        const Control done = control(ui, r.cut_right(kButton), "Finish", { .fill = Fill::stop });
-        glass::symbol(c, done.rect, "stop.fill", 12, kWhite);
+// The glass uncovers the sheet like a drawer. The sheet is as tall as the glass, also while the glass springs past its size.
+void Island::draw_sheet(Ui & ui, Face & f, bool now) {
+    Sheet &     s = f.sheet;
+    const float q = clamp01(s.presence.value), space = body_.height.value - kPillHeight;
+    if (q <= 0 || !can_open(f.state)) return;
+    if (s.open && now) s.tall = s.presence.value == 1 && s.presence.velocity == 0 ? space : std::max(sheet_height(f), space);
+    const Rect  r{ pill_.center().x - s.width / 2, pill_.y + kPillHeight, s.width, s.tall };
+    const float fit = std::min(clamp01(space / std::max(s.tall, 1.f)), body_.fit(s.width));
+    hud::content(ui, r, s.open && now && q >= 0.5f, [&] {
+        hud::dissolve(ui.canvas(), r, { r.center().x, r.y }, q, { .fit = std::lerp(1.f, fit, clamp01(body_.round.value)), .small = 0.955f, .still = still_ },
+                      [&] { f.state.show == Show::saved ? draw_list(ui, f, r) : draw_editor(ui, f, r); });
+    });
+}
+
+void Island::draw_recording(Ui & ui, Face & f, Rect bar) {
+    Canvas &    c      = ui.canvas();
+    const float digits = std::max(width("0:00", kClock), width(f.time, kClock));
+    c.text({ bar.x + 21, bar.y, digits + 1, bar.h }, f.time, kClock, gray(255, kInk));
+    f.meter.draw(c, { bar.x + 32 + digits, bar.center().y - 8, kMeter, 16 }, { .bars = 9, .width = 2, .still = still_, .quiet = true });
+    ui.touch({ bar.x, bar.y, 32 + digits + kMeter, bar.h }, { .label = "Recording", .value = f.time, .role = "text", .enabled = false });  // Only for VoiceOver, here and below.
+    part(ui, at_end(bar, kKeys), !f.asks, [&](Rect r) {
+        Row row(r);
+        if (close_button(ui, row.take(kButton, kPopPad + kAir), "Discard Recording")) f.asks = true, life_ = 4, since_.reset();
+        const Row::Place finish = row.take(kButton);
+        const Control    done   = control(ui, finish.at.inset(1), "Finish", { .fill = Fill::crimson, .reach = finish.reach });
+        c.fill(done.rect.centered({ 9, 9 }), gray(255, 0.98f), 2.25f);
         if (done.clicked) then_ = [this] { stop(); };
-        r.cut_right(kPopPad);
-        draw_pen(ui, r.cut_right(kButton));
+        const Row::Place key = row.take(kButton);
+        draw_pen(ui, f.pen, key.at.inset(1), key.reach);
     });
-    part(ui, rest, asks_, [&, r = rest] mutable {
-        const Control keep = control(ui, r.cut_right(width("Keep") + 28), "Keep", { .fill = Fill::soft });
-        r.cut_right(kPopPad);
-        const Control lose = control(ui, r.cut_right(width("Discard") + 28), "Discard", { .fill = Fill::stop });
-        c.text(keep.rect, "Keep", kBody, keep.ink, Align::center);
-        c.text(lose.rect, "Discard", kBody, lose.ink, Align::center);
-        if (keep.clicked) asks_ = false, life_ = 0;
-        if (lose.clicked) then_ = [this] { discard(); };
+    part(ui, at_end(bar, question_width()), f.asks, [&](Rect r) {
+        Row row(r);
+        if (text_button(ui, row.take(width("Keep") + 28), "Keep", Fill::soft).clicked) f.asks = false, life_ = 0;
+        if (text_button(ui, row.take(width("Discard") + 28), "Discard", Fill::stop).clicked) then_ = [this] { discard(); };
     });
 }
 
-// A key in the glass: the pen mode holds it down a little, and Shift presses it. It is red while the laser is on.
-void Island::draw_pen(Ui & ui, Rect r) {
-    Canvas &      c    = ui.canvas();
-    const bool    on   = pen_.locked || pen_.held;
-    const float   deep = ui.animate(pen_.held ? 1 : !pen_.locked ? 0 : pen_.draws ? 0.85f : 0.35f, 30), red = clamp01(ui.animate(pen_.laser, 30));
-    const auto    small = c.transform(r.center(), 1 - 0.08f * deep, 1 - 0.08f * deep);
-    const Control b     = control(ui, r, "Draw", { .on = on });
-    const float   lit   = clamp01(ui.animate(on, 30));
-    const Rect    in    = b.rect;
-    if (lit > 0) {
-        const auto round = c.clip(in, in.h / 2);
-        c.fill(in, fade(kRed, 0.30f * lit * red));
-        c.fill({ in.x, in.y, in.w, 9 }, Gradient{ gray(0, (0.08f + 0.16f * deep) * lit), gray(0, 0) });
-    }
-    c.border(in, { mix(gray(255, 0.20f * lit), fade(kRed, 0.34f * lit), red), 0.5f }, in.h / 2);
-    glass::symbol(c, in.moved(0, 0.5f * deep), "pencil", 14, b.ink);
+// A key in the glass. It is lit while the pen draws, and red while the pen is a laser. The pen mode holds it down a little, and a stroke presses it.
+void Island::draw_pen(Ui & ui, const Pen::Mode & mode, Rect r, Rect reach) {
+    Canvas &    c    = ui.canvas();
+    const bool  now  = mode.held || mode.draws, lit = mode.locked || now;
+    const float to   = mode.locked ? (now ? 0.85f : 0.35f) : lit ? 1.f : 0.f;
+    float &     from = ui.state<float>();
+    const float deep = hud::glide(ui, to, to >= from ? kDown : kUp, still_ ? 1e6f * dt_ : dt_);
+    from             = deep;
+    const float on = clamp01(ui.animate(lit, lit ? 57 : 26)), red = on * clamp01(ui.animate(lit && mode.laser, mode.laser ? 52 : 26)), k = 1 - 0.08f * deep;
+    const auto  small = c.transform(r.center(), k, k);
+    if (red > 0) c.fill(Path().ellipse(r.inset(-3)), fade(kLaser, 0.06f * red));
+    const Control b = control(ui, r, "Draw", { .fill = Fill::chip, .on = lit, .reach = reach });
+    if (red > 0) c.border(b.rect, { fade(kLaser, red), 1.5f }, b.rect.h / 2);
+    glass::symbol(c, b.rect, "pencil", 14, mix(b.ink, fade(rgb(0xe0141c), on), red), red > 0.5f ? Weight::semibold : Weight::medium);
     if (b.clicked) then_ = [this, on = !pen_.locked] { pen(on); };
 }
 
@@ -363,133 +483,122 @@ void Island::draw_badge(Ui & ui, const Face & f, Point p) {
     } else if (f.state.show == Show::error) {
         glass::symbol(c, Point{ p.x, p.y - 0.5f }, "exclamationmark.triangle.fill", 15.5f, kAmber);
     } else {
-        const float q = still_ ? 1 : clamp01(f.presence.value);  // The check writes itself.
-        disc(c, p, 9.5f * (0.62f + 0.38f * q), kGreen);
-        const auto written = c.clip({ p.x - 8, p.y - 8, 16 * clamp01((q - 0.3f) / 0.7f), 16 });
-        glass::symbol(c, p, "checkmark", 10, kWhite, Weight::semibold);
+        glass::badge(c, p, f.badge.value, still_);
     }
 }
 
-void Island::draw_message(Ui & ui, const Face & f, Rect bar) {
-    Canvas &      c    = ui.canvas();
-    const State & s    = f.state;
-    const bool    rings = undo_ > 0 && s.show == Show::sent;
-    Rect          rest = bar.inset(kPopPad);
-    draw_badge(ui, f, { bar.x + kRound, bar.center().y });
-    if (const bool chips = s.rule || rings; chips || s.show == Show::error) {
-        if (close_button(ui, rest.cut_right(kButton))) close();
-        if (s.show == Show::sent) {
-            const float w = undo_width(), room = ui.animate(rings ? w + kPopPad : 0, kMotion);
-            const Rect  slot = rest.cut_right(room);
-            part(ui, slot, rings, [&] { draw_undo(ui, { slot.right() - kPopPad - w, slot.y, w, slot.h }); });
+void Island::draw_message(Ui & ui, Face & f, Rect bar) {
+    Canvas &      c = ui.canvas();
+    const State & s = f.state;
+    const Parts   p = measure(f);
+    if (p.lead == 40) draw_badge(ui, f, { bar.x + kRound, bar.center().y });
+    if (const bool chips = p.right > 0 && s.show != Show::error; p.right > 0) {
+        Row row(at_end(bar, bar.w));
+        if (close_button(ui, row.take(kButton), "Close")) close();
+        if (chips) {
+            const float w = undo_width(), space = wall(ui, f.undo > 0 ? w + kPopPad : 0);
+            part(ui, at_end(bar, w, kButton + kPopPad), f.undo > 0, [&](Rect r) { draw_undo(ui, f, r); });
+            if (s.rule) draw_always(ui, f, at_end(bar, wall(ui, always_width(s.rule->saved)), kButton + kPopPad + space));
         }
-        if (s.rule) {
-            rest.cut_right(kPopPad);
-            const bool    saved = s.rule->saved;
-            const Control b     = control(ui, rest.cut_right(always_width(saved)), "Always…", { .fill = Fill::soft, .on = open_ });
-            const float   on    = clamp01(ui.animate(open_, 30));
-            const Color   ink   = saved ? mix(kGreen, kCheck, on) : b.ink;
-            c.border(b.rect, { fade(saved ? fade(kGreen, 0.42f) : gray(255, 0.20f), 0.72f * on), 0.5f }, kButton / 2);
-            c.text(b.rect.inset(14, 0), saved ? "Always" : "Always…", kBody, ink);
-            if (saved) glass::symbol(c, Point{ b.rect.x + 23.5f + width("Always"), b.rect.center().y }, "checkmark", 10.5f, ink, Weight::semibold);
-            if (b.clicked) open(!open_);
-        }
-        rest.cut_right(chips ? 14 : 8);
     }
     // The start of the text is quiet, so the name of the session is clear.
-    Rect box{ bar.x + 40, bar.y, std::max(rest.right() - bar.x - 40, 0.f) + 1, bar.h };
+    Rect box{ p.lead == 40 ? bar.x + p.lead : bar.center().x - p.text / 2, bar.y, p.text + 1, bar.h };
     ui.touch(box, { .label = s.text, .role = "text", .enabled = false });
-    std::string_view text = s.text;
-    for (const std::string_view lead : { "Sent to ", "Sending to " })
-        if (text.starts_with(lead)) c.text(box.cut_left(text_width(lead, kLead)), lead, kLead, gray(255, 0.82f)), text.remove_prefix(lead.size());
-    c.text(box, text, kBody, gray(255, kInk));
+    const std::string_view lead = lead_of(s.text);
+    if (!lead.empty()) c.text(box.cut_left(text_width(lead, kLead)), lead, kLead, gray(255, 0.82f));
+    c.text(box, std::string_view(s.text).substr(lead.size()), kBody, gray(255, kInk));
+}
+
+// The word stays at its place. "…" gives way to a check mark, and the button is lit while its editor is open.
+void Island::draw_always(Ui & ui, const Face & f, Rect r) {
+    Canvas &      c = ui.canvas();
+    const Control b = control(ui, r.inset(0, kPopPad), "Always…", { .fill = Fill::soft, .reach = r.inset(-kPopPad / 2, 0) });
+    const float   done = clamp01(ui.animate(f.state.rule->saved, 26)), lit = 0.72f * clamp01(f.sheet.presence.value), word = text_width("Always", kBody), x = b.rect.x + 14;
+    const Color   ink = mix(gray(255, 0.90f + 0.08f * lit), lit > 0 ? kCheck : kGreen, done);
+    c.fill(b.rect, gray(255, 0.18f * lit * (1 - 0.35f * done)), kButton / 2);
+    c.border(b.rect, { mix(gray(255, 0.20f * lit), fade(kGreen, 0.42f * lit), done), 0.5f }, kButton / 2);
+    c.text({ x, r.y, word + 1, r.h }, "Always", kBody, ink);
+    c.text({ x + word, r.y, 20, r.h }, "…", kBody, fade(ink, clamp01(1 - 1.8f * done)));
+    glass::tick(c, { x + width("Always") + 9.5f, r.center().y }, 10.5f, (done - 0.2f) / 0.8f, ink);
+    if (b.clicked) open(!f.sheet.open);
 }
 
 // The ring shows the time that is left.
-void Island::draw_undo(Ui & ui, Rect r) {
+void Island::draw_undo(Ui & ui, const Face & f, Rect r) {
     Canvas &      c    = ui.canvas();
-    const Control b    = control(ui, r, "Undo", { .fill = Fill::soft });
+    const Control b    = control(ui, r.inset(0, kPopPad), "Undo", { .fill = Fill::soft, .reach = r.inset(-kPopPad / 2, 0) });
     const Point   p{ b.rect.x + 16, b.rect.center().y };
-    const double  full = std::chrono::duration<double>(faces_.back().state.undo).count();
-    const float   left = full > 0 ? clamp01(static_cast<float>(undo_ / full)) : 0;
-    c.stroke(Path().ellipse({ p.x - 8, p.y - 8, 16, 16 }), gray(255, 0.18f), { .width = 1.5f });
-    if (left > 0.004f) c.stroke(Path().arc(p, 8, (1 - left) * kTurn - kPi / 2, 1.5f * kPi), gray(255, 0.92f), { .width = 1.5f });
+    const double  full = std::chrono::duration<double>(f.state.undo).count();
+    glass::ring(c, p, 8, 1.5f, full > 0 ? clamp01(static_cast<float>(f.undo / full)) : 0);
     glass::symbol(c, p, "arrow.uturn.backward", 7.5f, gray(255, 0.92f), Weight::bold);
     c.text({ b.rect.x + 31, r.y, r.w - 31, r.h }, "Undo", kBody, b.ink);
     if (b.clicked) then_ = [this] { undo(); };
 }
 
-void Island::draw_saved(Ui & ui, const Face & f, Rect bar, float height) {
+void Island::draw_saved(Ui & ui, Face & f, Rect bar) {
     Canvas &      c    = ui.canvas();
     const State & s    = f.state;
     const Parts   p    = measure(f);
     const bool    list = !s.sessions.empty();
-    const auto    copy_icon = [&](Point at, Color ink, Color done_ink, float size, float done_size) {
-        const float done = clamp01(ui.animate(now_ < copied_, kSwap));
-        glass::symbol(c, at, "doc.on.doc", size, fade(ink, 1 - done));
-        glass::symbol(c, at, "checkmark", done_size, fade(done_ink, done), Weight::semibold);
-    };
-    const auto copy_now = [&] { copied_ = now_ + 1.4, then_ = [this] { copy(); }; };
-    if (now_ < copied_) ui.frame_after(std::chrono::milliseconds(static_cast<int>((copied_ - now_) * 1000) + 1));
-
-    if (const float shown = clamp01(ui.animate(f.has_picture, kSwap)); shown > 0) {
-        const auto  soft = c.alpha(shown);
-        const Rect  r{ bar.x + kPopPad, bar.y + kPopPad, 50, kButton };
-        const Path  edge = rounded(r, 16, 8, 8, 8 + 8 * clamp01(1 - (height - kPillHeight) / 60));
-        const Touch t    = ui.touch(r, { .label = "Open Contact Sheet", .cursor = Cursor::hand });
-        const float hover = ui.animate(t.hover, t.hover ? 52 : 26), here = clamp01(ui.animate(static_cast<bool>(f.picture), kSwap));
-        c.fill(edge, gray(255, 0.12f));
-        {
-            const auto in = c.clip(edge);
-            c.image(r, f.picture, 0, Fit::fill, here);
-            c.fill(r, gray(255, 0.12f * hover));
-        }
-        c.stroke(rounded(r.inset(0.25f), 15.75f, 7.75f, 7.75f, 7.75f + 8 * clamp01(1 - (height - kPillHeight) / 60)), gray(255, 0.22f + 0.30f * hover), { .width = 0.5f, .round = false });
-        if (t.clicked) then_ = [this] { inspect(); };
-    }
-
-    Rect rest = bar.inset(kPopPad);
-    if (close_button(ui, rest.cut_right(kButton))) close();
-    rest.cut_right(kPopPad);
-    const float room = ui.animate(p.right - kButton - 2 * kPopPad, kMotion);
+    const auto    copy_now = [&] { f.copied = now_ + 1.4, then_ = [this] { copy(); }; };
+    if (const float shown = clamp01(ui.animate(f.has_picture, 26)); shown > 0) c.soften(bar, 0, shown, [&] { draw_picture(ui, f, bar); });
+    const float right = wall(ui, p.right);
     ui.touch({ bar.x + p.lead, bar.y, std::max(p.text, 1.f), bar.h }, { .label = s.text, .value = s.detail, .role = "text", .enabled = false });
-    if (p.text > 0) draw_tail(c, { bar.x + p.lead, bar.y, std::max(rest.right() - room - p.gap - bar.x - p.lead, 0.f), bar.h }, s.text, kLead, gray(255, 0.84f));
-    part(ui, rest, !list, [&, r = rest] mutable {
-        const Control b = control(ui, r.cut_right(46 + width("Copy")), "Copy", { .fill = Fill::solid });
-        copy_icon({ b.rect.x + 20, b.rect.center().y }, b.ink, b.ink, 12.5f, 12);
-        c.text({ b.rect.x + kButton, r.y, 60, r.h }, "Copy", kBody, b.ink);
+    if (p.text > 0) glass::tail(c, { bar.x + p.lead, bar.y, std::max(bar.w - right - p.gap - p.lead, p.text), bar.h }, s.text, kLead, gray(255, 0.84f));
+    if (close_button(ui, Row(at_end(bar, bar.w)).take(kButton), "Close")) close();
+
+    constexpr float kSkip = kButton + kPopPad;  // Of the button above.
+    const float     named = 46 + width("Copy"), about = s.detail.empty() ? 0 : 12 + std::min(width(s.detail, kSmall), 180.f);
+    part(ui, at_end(bar, named + about, kSkip), !list, [&](Rect r) {
+        const Rect    at = r.cut_right(named);
+        const Control b  = control(ui, at.inset(0, kPopPad), "Copy", { .fill = Fill::solid, .reach = at.inset(-kPopPad / 2, 0) });
+        draw_copy(ui, { b.rect.x + 20, b.rect.center().y }, now_ < f.copied, b.ink, b.ink);
+        c.text({ b.rect.x + kButton, at.y, 60, at.h }, "Copy", kBody, b.ink);
         if (b.clicked) copy_now();
-        r.cut_right(12);
-        c.text(r.cut_right(std::min(width(s.detail, kSmall), 180.f)), s.detail, kSmall, gray(255, kInk2));
+        c.text({ r.x, r.y, std::max(r.w - 12, 0.f), r.h }, s.detail, kSmall, gray(255, kInk2));
     });
-    part(ui, rest, list, [&, r = rest] mutable {
+    part(ui, at_end(bar, p.right - kSkip - kPopPad, kSkip), list, [&](Rect r) {
         if (!list) return;  // The list went away with the sessions.
-        draw_send(ui, s, r.cut_right(p.right - 2 * (kButton + kPopPad) - kPopPad));
-        r.cut_right(kPopPad);
-        const Control b = control(ui, r.cut_right(kButton), "Copy", { .tooltip = "Copy" });
-        copy_icon(b.rect.center(), b.ink, kGreen, 13.5f, 12);
+        const Rect at = r.cut_left(kButton);
+        const Control b = control(ui, at.inset(1, kPopPad + 1), "Copy", { .fill = Fill::chip, .tooltip = "Copy", .reach = at.inset(-kPopPad / 2, 0) });
+        draw_copy(ui, b.rect.center(), now_ < f.copied, b.ink, kGreen);
         if (b.clicked) copy_now();
+        r.cut_left(kPopPad);
+        draw_send(ui, f, r.inset(0, kPopPad));
     });
 }
 
+void Island::draw_picture(Ui & ui, const Face & f, Rect bar) {
+    Canvas &    c = ui.canvas();
+    const Rect  r{ bar.x + 11, bar.center().y - 14, 44, 28 };
+    const Touch t = ui.touch({ bar.x, bar.y, 58, bar.h }, { .label = "Open Contact Sheet", .cursor = Cursor::hand });
+    const float hover = ui.animate(t.hover, t.hover ? 52 : 26), here = clamp01(ui.animate(static_cast<bool>(f.picture), 26));
+    c.fill(r, gray(255, kHair), 7);
+    c.image(r, f.picture, 7, Fit::fill, here);
+    c.fill(r, gray(255, 0.12f * hover * here), 7);
+    c.border(r, { gray(255, 0.30f + 0.30f * hover), 0.5f }, 7);
+    if (t.clicked) then_ = [this] { inspect(); };
+}
+
 // One button with two parts: it sends to the suggestion, or it opens the list.
-void Island::draw_send(Ui & ui, const State & s, Rect r) {
+void Island::draw_send(Ui & ui, const Face & f, Rect r) {
     Canvas &                c  = ui.canvas();
-    const router::Session & to = s.sessions[0];
+    const router::Session & to = f.state.sessions[0];
     Rect                    name = r;
     const Rect              more = name.cut_right(kChevron);
-    const Touch             a = ui.touch(name, { .label = "Send", .cursor = Cursor::hand }), b = ui.touch(more, { .label = "Choose Session", .cursor = Cursor::hand });
-    const float             down = ui.animate(a.press || b.press, a.press || b.press ? 57 : 18), turned = clamp01(ui.animate(open_, 21));
+    const Touch             a = ui.touch({ name.x - kPopPad / 2, r.y - kPopPad, name.w + kPopPad / 2, kPillHeight }, { .label = "Send", .cursor = Cursor::hand }),
+                            b = ui.touch({ more.x, r.y - kPopPad, more.w + kPopPad / 2, kPillHeight }, { .label = "Choose Session", .cursor = Cursor::hand });
+    const float             down = ui.animate(a.press || b.press, a.press || b.press ? 57 : 18), turned = clamp01(ui.animate(f.sheet.open, 21));
     const auto              small = c.transform(r.center(), 1 - 0.03f * down, 1 - 0.03f * down);
     const auto              half = [&](Rect side, const Touch & t, float on) {
         const float hover = std::max(ui.animate(t.hover, t.hover ? 52 : 26), on);
         const auto  in    = c.clip(side);
-        c.fill(r, gray(255, 0.92f + 0.08f * hover - 0.16f * (t.press ? down : 0)), kButton / 2);
+        c.fill(r, rgb(0xf8f7f5, 0.95f + 0.05f * hover - 0.14f * (t.press ? down : 0)), kButton / 2);
         return hover;
     };
     half(name, a, 0);
     const float hover = half(more, b, 0.6f * turned);
-    seam(c, more.x, r.center().y, 16, gray(0, 0.18f));
+    seam(c, more.x, r.center().y, 16, gray(0, 0.16f));
     {
         const Point p{ more.x + 14, r.center().y };
         const auto  turn = c.transform(p, 1, 1, kPi * turned);
@@ -499,8 +608,8 @@ void Island::draw_send(Ui & ui, const State & s, Rect r) {
     text.w += 4;
     c.text(text.cut_left(text_width(kSendTo, kLead)), kSendTo, kLead, fade(kNight, 0.62f));
     c.text(text, to.name(), kStrong, fade(kNight, 0.95f));
-    if (a.clicked) then_ = [this, to, always = (a.mods & mod::shift) != 0 || (open_ && always_)] { send(to, always); };
-    if (b.clicked) open(!open_);
+    if (a.clicked) then_ = [this, to, always = (a.mods & mod::shift) != 0 || (f.sheet.open && f.sheet.always)] { send(to, always); };
+    if (b.clicked) open(!f.sheet.open);
 }
 
 }  // namespace cex::annotate

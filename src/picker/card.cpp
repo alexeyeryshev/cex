@@ -90,7 +90,7 @@ void fading(Canvas & c, Rect r, float top, float bottom, const Fn<void()> & body
 }  // namespace
 
 Theme PasteCard::theme() {
-    Theme t = make_theme(true, false);
+    Theme t = make_theme(true);
     t.text = kText, t.text2 = kText2, t.text3 = kText3, t.accent = t.accent_ink = kAccent;
     return t;
 }

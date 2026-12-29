@@ -52,6 +52,19 @@ bool noted_button(Card & c, const RowText & t, std::string_view note, Color colo
     return w > 0 && c.ui.button(row.at_right({ w, size::control_h }), button, { .tone = tone });
 }
 
+// Not all digits have the same width. With the widest digit, the text before the label starts at the same place in all rows.
+float width_with_digits(std::string label, const Font & font) {
+    std::ranges::replace_if(label, [](char ch) { return is_digit(ch); }, '8');
+    return text_width(label, font);
+}
+// A model in the list: its name, and what it can do. A narrow window has room only for the name.
+void describe(Ui & ui, Rect r, std::string_view name, Weight weight, const std::string & badge) {
+    constexpr Font small{ .size = size::caption };
+    const float    w = text_width(badge, small) + 1;
+    if (!badge.empty() && r.w - w >= 158) ui.canvas().text(r.cut_right(w), badge, small, ui.theme().text3, Align::right), r.cut_right(8);
+    ui.canvas().text(r, name, { .weight = weight }, ui.theme().text);
+}
+
 }  // namespace
 
 std::string agent_prompt() {
@@ -89,6 +102,7 @@ void GeneralPane::hidden() {
     note_.clear();
     held_ = {};
     watch_ = listener_ = nullptr;
+    hex_ends_.stop();
     on_models_ = on_editor_ = on_key_ = {};
 }
 void GeneralPane::refresh() {
@@ -96,6 +110,12 @@ void GeneralPane::refresh() {
     const bool missing = !std::ranges::all_of(kPermissions, actions_.granted, &Need::permission);
     if (!missing) watch_ = nullptr;
     else if (!watch_) watch_ = actions_.watch();
+    look_for_hex();
+}
+void GeneralPane::look_for_hex() {
+    if (const auto now = actions_.hex(); std::exchange(hex_, now) != now) redraw();
+    if (!hex_) hex_ends_.stop();
+    else if (!hex_ends_) hex_ends_ = Timer(1s, [this] { look_for_hex(); }, 500ms);
 }
 
 std::vector<Findable> GeneralPane::findable() const {
@@ -177,6 +197,8 @@ void GeneralPane::draw(Ui & ui, Rect page) {
         c.card([&](Card & card) { output(card); });
         c.section("More Shortcuts");
         c.card([&](Card & card) { more_shortcuts(card); });
+        c.section("Extra Dictation Shortcuts");
+        c.card([&](Card & card) { extra_shortcuts(card); });
         c.section("Setup");
         c.card([&](Card & card) { setup(card); });
         if (!note_.empty() && !shortcuts_.recording()) c.note(note_, ui.theme().text2);
@@ -187,12 +209,14 @@ void GeneralPane::draw(Ui & ui, Rect page) {
 void GeneralPane::permissions(Column & c) {
     std::vector<Permission> missing;
     std::vector<Banner>     rows;
-    for (const Need & n : kPermissions) {
+    for (Need n : kPermissions) {
         if (actions_.granted(n.permission)) continue;
+        if (n.permission == Permission::accessibility && actions_.control.plus) n.title = "Permission to paste needed", n.reason = "Click +  ›  Cex  ›  Override System Protections";
         missing.push_back(n.permission);
         rows.push_back({ "exclamationmark.triangle.fill", n.title, n.reason, "Open Settings" });
     }
-    if (const auto i = c.banners(rows)) actions_.allow(missing[static_cast<size_t>(*i)]);
+    if (hex_) rows.push_back({ "exclamationmark.triangle.fill", "Hex is open too", "With the same shortcut, your words come twice.", "Quit Hex" });
+    if (const auto i = c.banners(rows)) static_cast<size_t>(*i) < missing.size() ? actions_.allow(missing[static_cast<size_t>(*i)]) : actions_.quit(hex_->pid);
 }
 
 void GeneralPane::shortcut(Card & c) {
@@ -215,12 +239,13 @@ void GeneralPane::shortcut(Card & c) {
 
     const Rect  row = c.next(size::tall_row), reset = row.at_right({ size::icon_hit, size::icon_hit }, size::row_pad);
     const Touch at_reset = resets ? ui.touch(reset.inset(-3), { .label = recording ? "Cancel recording" : "Reset shortcut" }) : Touch{};
-    const Touch at_row   = ui.touch(row, { .label = "Dictation shortcut", .value = keys.gesture() });
+    const std::string says = note_.empty() ? keys.gesture() : note_;
+    const Touch at_row     = ui.touch(row, { .label = "Dictation shortcut", .value = says });
     ui.hover_pill(row, at_row);
-    const std::string detail = waiting          ? "Press your new shortcut  ·  Esc to cancel"
-                               : recording      ? "Release to save  ·  Esc to cancel"
-                               : !note_.empty() ? note_
-                                                : keys.gesture() + "  ·  Click to change";
+    const std::string detail = waiting         ? "Press your new shortcut  ·  Esc to cancel"
+                               : recording     ? "Release to save  ·  Esc to cancel"
+                               : note_.empty() ? says + "  ·  Click to change"
+                                               : says;
     c.text(row, { "keyboard", "Dictation shortcut", detail }, std::max(row.w * 0.48f - 16, 120.f));
 
     const float right = size::row_pad + (resets ? size::icon_hit + 4 : 0);
@@ -234,13 +259,19 @@ void GeneralPane::shortcut(Card & c) {
     else if (at_reset.clicked) shortcuts_.reset(Slot::dictation);
     else if (at_row.clicked) shortcuts_.record(Slot::dictation);
 
-    const auto mode = c.choice({ "hand.tap", "Shortcut mode", how_to_press(keys) }, { "Hold", "Tap", "Hold / 2×", "2× tap" }, static_cast<int>(keys.press));
-    if (mode) change(ui, [&](Settings & s) { s.hotkey.press = static_cast<Press>(*mode); });
+    press_row(c, Slot::dictation, keys);
     if (const Side * now = keys.single_side()) {
         constexpr Side kSides[] = { Side::left, Side::any, Side::right };
         const auto     side     = c.choice({ "arrow.left.and.right", keys.side_question() }, { "Left", "Either", "Right" }, *now == Side::left ? 0 : *now == Side::right ? 2 : 1);
         if (side) change(ui, [&](Settings & s) { *s.hotkey.single_side() = kSides[*side]; });
     }
+}
+
+void GeneralPane::press_row(Card & c, Slot slot, Binding keys) {
+    const auto mode = c.choice({ "hand.tap", "Shortcut mode", how_to_press(keys) }, { "Hold", "Tap", "Hold / 2×", "2× tap" }, static_cast<int>(keys.press));
+    if (!mode) return;
+    keys.press = static_cast<Press>(*mode);
+    change(c.ui, [&](Settings & s) { set_keys(s, slot, keys); });
 }
 
 // --- Speech and input ---------------------------------------------------------------------------------------------
@@ -304,20 +335,69 @@ void GeneralPane::model(Card & c) {
     else if (state == Speech::State::ready) value = selected ? selected->name : "Ready", dot = t.ok;
     else value = installed.empty() ? "Not installed" : "Unavailable", dot = t.danger;
     head(c, List::model, { .symbol = "waveform", .title = "Speech model", .value = value }, dot);
-    c.expand(open_ == List::model, [&](Card & rows) {
-        const Model * chosen = nullptr;
-        for (const Model & m : installed) {
-            const auto s = c.ui.scope(m.path);
-            if (rows.option(m.name, size_label(m.bytes), &m == selected)) chosen = &m;
-        }
-        for (const ModelOffer & o : Models::offers())
-            if (std::ranges::none_of(installed, [&](const Model & m) { return equal_ascii(m.file, o.file); })) offer(rows, o);
-        if (!chosen) return;
+    if (open_ != List::model) asks_.clear();
+    c.expand(open_ == List::model, [this](Card & rows) { models(rows); });
+}
+void GeneralPane::models(Card & c) {
+    const auto &      all      = models_.installed();
+    const std::string question = asks_;
+    const Model *     selected = models_.selected(), * chosen = nullptr, * unwanted = nullptr;
+    for (const Model & m : all) {
+        const Click click = installed(c, m, &m == selected);
+        if (click == Click::select) chosen = &m;
+        if (click == Click::remove) unwanted = &m;
+    }
+    for (const ModelOffer & o : Models::offers())
+        if (std::ranges::none_of(all, [&](const Model & m) { return equal_ascii(m.file, o.file); })) offer(c, o);
+
+    // Each click ends the question, also a click on another part of the page.
+    const auto event = c.ui.event().kind;
+    if (!question.empty() && asks_ == question && (event == Event::Kind::up || event == Event::Kind::activate)) asks_.clear(), c.ui.redraw();
+
+    // These change the list.
+    if (chosen) {
         open_ = List::none;
         note_.clear();
-        models_.select(*chosen);  // This changes the list.
+        models_.select(*chosen);
         if (settings_->haptics) c.ui.haptic();
-    });
+    } else if (unwanted) {
+        const std::string name = unwanted->name;
+        note_ = models_.remove(*unwanted, actions_.trash) ? std::format("Moved {} to Trash", name) : "Could not move model to Trash";
+    }
+}
+// A model that nobody uses has a button at the right side. The first click asks, and the second one moves the model to the Trash.
+GeneralPane::Click GeneralPane::installed(Card & c, const Model & m, bool selected) {
+    Ui &              ui    = c.ui;
+    Canvas &          cv    = ui.canvas();
+    const Theme &     t     = ui.theme();
+    const auto        s     = ui.scope(m.path);
+    const std::string bytes = size_label(m.bytes), question = std::format("Delete {}?", bytes);
+    constexpr Font    small{ .size = size::caption }, bold{ .size = size::caption, .weight = Weight::medium };
+    const bool        unused = models_.can_remove(m) && !actions_.uses_model(m.path);
+    if (!unused && asks_ == m.path) asks_.clear();
+    const bool asks = asks_ == m.path;
+
+    const Rect  row = c.next(size::picker_row);
+    Rect        in  = row.inset(size::row_pad, 0);
+    const Rect  button = in.at_right(!unused ? Size{} : asks ? Size{ std::ceil(text_width(question, bold)) + 12, 22 } : Size{ size::icon_hit, size::icon_hit });
+    const Touch touch  = ui.touch(row, { .label = m.name, .value = selected ? "1" : "0", .role = "tab", .enabled = !ui.hovers(button) });
+    ui.hover_pill(row, touch);
+    const Rect mark = in.cut_left(size::row_icon).at_left({ 13, 13 }, 1);
+    if (selected) cv.symbol(mark, "checkmark", size::sub, t.link(), Weight::medium);
+    if (unused) in.cut_right(button.w + 8);
+    Click click = touch.clicked && !asks ? Click::select : Click::none;
+    if (asks) {
+        const Touch yes = ui.touch(button, { .label = question });
+        cv.fill(button, fade(t.danger_fill, yes.press ? 0.32f : yes.hover ? 0.24f : 0.14f), size::badge_radius);
+        cv.text(button, question, bold, t.danger, Align::center);
+        if (yes.clicked) click = Click::remove;
+    } else {
+        if (unused && ui.icon_button(button, "trash", { .tooltip = std::format("Move {} to Trash", m.name), .color = touch.hover ? t.text2 : t.text3 })) asks_ = m.path;
+        cv.text(in, bytes, small, t.text3, Align::right);
+        in.cut_right(width_with_digits(bytes, small) + 20);
+    }
+    describe(ui, in, m.name, selected ? Weight::medium : Weight::regular, model_badge(m.file, m.streams));
+    return click;
 }
 void GeneralPane::offer(Card & c, const ModelOffer & o) {
     Ui &              ui       = c.ui;
@@ -330,21 +410,17 @@ void GeneralPane::offer(Card & c, const ModelOffer & o) {
     const Rect  row   = c.next(size::picker_row);
     const Touch touch = ui.touch(row, { .label = o.name, .value = action });
     ui.hover_pill(row, touch);
-    // The languages are one column, although not all digits have the same width.
-    std::string widest = action;
-    std::ranges::replace_if(widest, [](char ch) { return is_digit(ch); }, '8');
-    const Font  font{ .size = size::caption }, bold{ .size = size::caption, .weight = Weight::medium };
-    const float languages = text_width(o.detail, font) + 1;
-    Rect        in = row.inset(size::row_pad, 0);
-    ui.canvas().symbol(in.cut_left(size::row_icon).at_left({ 13, 13 }, 1), busy ? "xmark.circle" : "arrow.down.circle", size::sub, busy ? t.warning : t.accent, Weight::medium);
-    ui.canvas().text(in, action, bold, busy ? t.text2 : bad ? t.danger : t.accent, Align::right);
-    in.cut_right(text_width(widest, bold) + 31);
-    if (in.w - languages >= 158) ui.canvas().text(in.cut_right(languages), o.detail, font, t.text3, Align::right);
-    ui.canvas().text(in, o.name, {}, t.text);
+    constexpr Font bold{ .size = size::caption, .weight = Weight::medium };
+    Rect           in = row.inset(size::row_pad, 0);
+    ui.canvas().symbol(in.cut_left(size::row_icon).at_left({ 13, 13 }, 1), busy ? "xmark.circle" : "arrow.down.circle", size::sub, busy ? t.warning : t.link(), Weight::medium);
+    ui.canvas().text(in, action, bold, busy ? t.text2 : bad ? t.danger : t.link(), Align::right);
+    in.cut_right(width_with_digits(action, bold) + 31);
+    describe(ui, in, o.name, Weight::regular, model_badge(o.file, o.streams));
     if (busy && download->phase == Download::Phase::running && download->total) {
         const float part = static_cast<float>(static_cast<double>(download->done) / static_cast<double>(download->total));
         ui.canvas().fill({ row.x + size::row_pad, row.bottom() - 2.5f, (row.w - 2 * size::row_pad) * std::min(part, 1.f), 2 }, t.accent, 1);
     }
+    if (bad && !download->error.empty()) ui.canvas().text(c.next(24).inset(size::row_pad + size::row_icon, 0), download->error, { .size = size::caption }, t.text2);
     if (touch.clicked) busy ? models_.cancel_download() : models_.download(o.id);
 }
 
@@ -358,7 +434,7 @@ void GeneralPane::microphone(Card & c) {
         std::optional<std::string> uid;
         if (rows.option("System Default", "", !chosen)) uid = "";
         for (const InputDevice & d : inputs_.devices)
-            if (rows.option(d.name, d.uid == inputs_.standard ? "Default" : "", &d == chosen)) uid = d.uid;
+            if (rows.option(d.name, inputs_.off(d) ? "Off while the lid is closed" : d.uid == inputs_.standard ? "Default" : "", &d == chosen)) uid = d.uid;
         if (!uid) return;
         change(c.ui, [&](Settings & s) { s.mic_uid = *uid; });
         open_ = List::none;
@@ -404,13 +480,15 @@ void GeneralPane::preferences(Card & c) {
     if (update.menu.empty()) return;
     const Theme & t     = c.ui.theme();
     const bool    ready = update.tone == UpdateLabels::accent;
-    const Color   color = ready ? t.accent : update.tone == UpdateLabels::danger ? t.danger : t.text3;
+    const Color   color = ready ? t.link() : update.tone == UpdateLabels::danger ? t.danger : t.text3;
     if (noted_button(c, { "arrow.triangle.2.circlepath", "Updates" }, update.note, color, update.button, ready ? Tone::accent : Tone::on_card)) actions_.press_update();
 }
 
 // A switch if the clean-up model is on this Mac, else its download.
 void GeneralPane::cleanup(Card & c) {
-    const RowText t{ "text.badge.checkmark", "Clean up speech" };
+    const Model * speech  = models_.selected();
+    const auto    asked   = speech && !only_english(speech->file) ? speech_language(speech->file, settings_->model_lang) : "";
+    const RowText t{ "text.badge.checkmark", "Clean up speech", asked.empty() || starts_ascii(asked, "en") ? "" : "Works only in English" };
     const Theme & th      = c.ui.theme();
     const bool    enabled = settings_->cleanup_enabled;
     if (!models_.cleanup_folder().empty()) {
@@ -437,23 +515,47 @@ void GeneralPane::output(Card & c) {
     }
 }
 
+bool GeneralPane::keys_row(Card & c, Slot slot, const RowText & t, std::string_view keys, std::string_view symbol, std::string_view tooltip) {
+    Ui &                   ui     = c.ui;
+    const auto             s      = ui.scope(t.title);
+    const bool             active = shortcuts_.recording() == slot;
+    const std::string_view label  = active ? "Press shortcut…" : keys;
+    const float            w      = Ui::button_width(label);
+    Rect                   at     = c.plain(t, w + 4 + size::icon_hit);
+    const Rect             end    = at.cut_right(size::icon_hit).centered({ size::icon_hit, size::icon_hit });
+    const bool             ends   = ui.icon_button(end, symbol, { .tooltip = tooltip, .color = ui.theme().text2 });
+    if (ui.button(at.at_left({ w, size::control_h }), label, { .tone = active ? Tone::on_card : Tone::plain })) shortcuts_.record(slot);
+    return ends;
+}
+
 void GeneralPane::more_shortcuts(Card & c) {
     const auto row = [&](Slot slot, const RowText & t) {
-        Ui &              ui     = c.ui;
-        const auto        s      = ui.scope(t.title);
-        const bool        active = shortcuts_.recording() == slot, set = shortcuts_.binding(slot).has_value();
-        const std::string label  = active ? "Press shortcut…" : shortcuts_.text(slot);
-        const float       w      = Ui::button_width(label);
-        Rect              at     = c.plain(t, w + 4 + size::icon_hit);
-        const Rect        end    = at.cut_right(size::icon_hit).centered({ size::icon_hit, size::icon_hit });
-        const bool        ends   = ui.icon_button(end, set ? "xmark" : "arrow.counterclockwise", { .tooltip = set ? "Clear shortcut" : "Reset shortcut", .color = ui.theme().text2 });
-        if (ends) set ? shortcuts_.clear(slot) : shortcuts_.reset(slot);
-        if (ui.button(at.at_left({ w, size::control_h }), label, { .tone = active ? Tone::on_card : Tone::plain })) shortcuts_.record(slot);
+        const bool set = shortcuts_.binding(slot).has_value();
+        if (keys_row(c, slot, t, shortcuts_.text(slot), set ? "xmark" : "arrow.counterclockwise", set ? "Clear shortcut" : "Reset shortcut")) set ? shortcuts_.clear(slot) : shortcuts_.reset(slot);
     };
     row(Slot::paste_last, { "doc.on.clipboard", "Paste last", "Paste your most recent transcript again" });
     row(Slot::cancel, { "xmark.circle", "Cancel dictation", "Stop recording and discard what was said" });
     toggle(c, { "capslock", "Caps Lock dictation", "Use Caps Lock as a shortcut to dictate" }, &Settings::caps_lock_dictation);
     toggle(c, { "computermouse", "Middle-click dictation", "Hold the middle mouse button to dictate" }, &Settings::middle_mouse_dictation);
+}
+
+// Each of them starts a dictation, next to the main shortcut.
+void GeneralPane::extra_shortcuts(Card & c) {
+    const auto extra = settings_->extra_dictation_hotkeys;  // A copy, because a click changes the list.
+    for (size_t i = 0; i < extra.size(); ++i) {
+        const Slot        slot   = extra_slot(i);
+        const std::string title  = name_of(slot);
+        const auto        scope  = c.ui.scope(title);
+        const std::string detail = shortcuts_.recording() == slot ? "Press a new shortcut · Esc to cancel" : extra[i].gesture();
+        if (keys_row(c, slot, { "keyboard", title, detail }, extra[i].keys(), "trash", "Remove shortcut")) shortcuts_.clear(slot);
+        press_row(c, slot, extra[i]);
+    }
+    if (extra.size() == kMaxExtraShortcuts) return;
+    const Slot                 slot  = extra_slot(extra.size());
+    constexpr std::string_view title = "Add dictation shortcut";
+    if (shortcuts_.recording() == slot) {
+        if (keys_row(c, slot, { "keyboard", title, "Press a key or modifier chord · Esc to cancel" }, {}, "xmark", "Cancel recording")) shortcuts_.stop();
+    } else if (c.button({ "keyboard", title, std::format("Up to {} extra shortcuts active alongside the primary one", kMaxExtraShortcuts) }, "Add", { .symbol = "plus" })) shortcuts_.record(slot);
 }
 
 void GeneralPane::setup(Card & c) {
@@ -464,7 +566,7 @@ void GeneralPane::setup(Card & c) {
         note_ = "Copied agent prompt";
         if (settings_->haptics) c.ui.haptic();
     }
-    if (!actions_.can_import() || !c.button({ "square.and.arrow.down", "Import from Hex 3", "Copy history, settings, vocabulary, and routing (read-only)" }, "Import", plain)) return;
+    if (!actions_.can_import() || !c.button({ "square.and.arrow.down", "Import from Hex", "Copy history, settings, vocabulary, and meetings (read-only)" }, "Import", plain)) return;
     actions_.import_hex([this, alive = alive_.weak()](const std::string & note) {
         if (alive.expired()) return;
         note_ = note;

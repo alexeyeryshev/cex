@@ -107,8 +107,10 @@ void Onboarding::refresh() {
     world.engine        = state == Speech::State::ready ? Engine::ready : state == Speech::State::failed ? Engine::failed : Engine::loading;
     world.download      = models_.current();
     world.shortcut      = settings_->hotkey;
+    world.grail         = settings_->app_icon == AppIcon::grail;
     world.microphone    = permissions_[Permission::microphone];
     world.accessibility = permissions_[Permission::accessibility];
+    world.control       = ControlList::of_macos();
     world.in_front      = !open_->window || open_->window->key();
     if (!file.empty() && file != world.in_use) world.engine = Engine::failed;  // The user chose a file that is no speech model.
     open_->watch = open_->flow.granted() ? nullptr : permissions_.watch();

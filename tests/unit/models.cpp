@@ -189,6 +189,12 @@ TEST("the catalog has 22 pinned models") {
     CHECK(offer_of("KB-WHISPER-MEDIUM-Q5_0.BIN")->url.ends_with("/resolve/0abe10b9d7f75d0902656e5c06c5c4d549604dc5/ggml-model-q5_0.bin"));
     CHECK(!offer_of("tokenizer.bin") && !offer_of(""));
 
+    // What the list says about each model.
+    CHECK_EQ(model_badge("parakeet-unified-en-0.6b-Q8_0.gguf", true), "English · Live");
+    CHECK_EQ(model_badge("nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf", true), "27 langs · Live");
+    CHECK_EQ(model_badge("whisper-large-v3-turbo-Q8_0.gguf", false), "99 langs");
+    CHECK(model_badge("my-custom.gguf", true) == "Live" && model_badge("my-custom.gguf", false).empty());
+
     const ModelOffer & o    = speech_offers()[0];
     const auto         path = o.url.substr(22);
     CHECK_EQ(download_url(o, " https://mirror.example/hf// "), "https://mirror.example/hf" + std::string(path));
@@ -378,6 +384,48 @@ TEST("finds the models of Cex and of Hex") {
     (void) make_folders(l.own("cleanup-v3"));
     l.put(l.own("cleanup-v3/runtime.json"), "{}");
     CHECK_EQ(models.cleanup_folder(), l.own("cleanup-v3"));
+}
+
+TEST("only a download of Cex that nobody uses goes to the Trash") {
+    Library                  l;
+    const std::string        data = padded(Gguf().model("", "")), parakeet = "parakeet-unified-en-0.6b-Q8_0.gguf", qwen = "Qwen3-ASR-1.7B-Q8_0.gguf", cohere = "cohere-transcribe-2.0-Q8_0.gguf";
+    std::vector<std::string> trashed;
+    const auto               trash = [&](const std::string & path) -> Result<> { return trashed.push_back(path), remove_tree(path); };
+    for (const auto & path : { l.own(parakeet), l.own(qwen), l.own("my-model.gguf"), l.hex(cohere), l.hex("orukeet-Q8_0.gguf") }) l.put(path, data);
+    CHECK(::symlink(l.hex("orukeet-Q8_0.gguf").c_str(), l.own("orukeet-Q8_0.gguf").c_str()) == 0);
+
+    Models     models(l.settings, l.places);
+    const auto all = [&] {
+        std::string out;
+        for (const Model & m : models.installed())
+            if (models.can_remove(m)) out += m.path + "|";
+        return out;
+    };
+    models.select(*models.find(l.own(parakeet)));
+    // The selected model, a file of the user, the models of Hex, and a link stay.
+    CHECK_EQ(all(), l.own(qwen) + "|");
+    for (const Model & m : std::vector(models.installed()))
+        if (m.path != l.own(qwen)) CHECK(!models.remove(m, trash));
+    // The user can select a model of Hex too. Then the one of Cex is free.
+    models.select(*models.find(l.hex(cohere)));
+    CHECK(models.selected()->file == cohere && all().contains(l.own(parakeet)) && !all().contains("hex/"));
+    models.select(*models.find(l.own(parakeet)));
+
+    int  changes = 0;
+    auto s       = models.changed.connect([&] { ++changes; });
+    CHECK(!models.remove(*models.find("qwen"), [](const std::string &) -> Result<> { return fail("no Trash"); }) && changes == 0 && file_exists(l.own(qwen)));
+    // Another program put a link there after the last look at the folder.
+    CHECK(remove_file(l.own(qwen)) && ::symlink(l.hex(cohere).c_str(), l.own(qwen).c_str()) == 0);
+    CHECK(!models.remove(*models.find("qwen"), trash) && trashed.empty());
+    CHECK(remove_file(l.own(qwen)));
+    l.put(l.own(qwen), data);
+    CHECK(models.remove(*models.find("qwen"), trash) && trashed == std::vector{ l.own(qwen) } && !models.find("qwen") && changes == 1);
+
+    // The folder itself is a link, for example to the models of Hex.
+    CHECK(remove_tree(l.places.own) && ::symlink(l.places.hex.c_str(), l.places.own.c_str()) == 0);
+    models.refresh();
+    models.select(*models.find(l.own(cohere)));
+    CHECK(models.installed().size() == 4 && all().empty());
 }
 
 TEST("two formats of one model have the names of their files") {

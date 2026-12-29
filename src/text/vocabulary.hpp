@@ -17,6 +17,12 @@ std::string sounds_text(const Term & term);  // "open code, opencode"
 std::vector<std::string_view> spoken_parts(std::string_view name);
 // Adds terms, or more sounds to the terms that are in the list.
 void merge_terms(std::vector<Term> & terms, std::span<const Term> more);
+// A term writes this phrase already: it is the term, or one of its sounds.
+bool has_phrase(std::span<const Term> terms, std::string_view phrase);
+// Removes the rules of the user that do the same as a term. Call it after a change of the terms.
+void remove_doubles(std::vector<Replacement> & rules, std::span<const Term> terms);
+// How many rules the terms add to those of the user.
+size_t count_term_rules(std::span<const Term> terms, std::span<const Replacement> rules);
 
 // `term,sounds_like` with `|` between the sounds, and the `.hexwords` file of Hex.
 std::string               print_csv(std::span<const Term> terms);

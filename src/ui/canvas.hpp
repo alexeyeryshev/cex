@@ -22,7 +22,9 @@ struct Font {
     bool   digits = false;  // Digits of one width, for times and counters.
     bool   rounded = false;
     float  inter = 0;       // The weight of the font Inter, 400 to 960. 0 is the font of the system.
+    bool   cinzel = false;  // The Roman capitals of the font Cinzel, bold.
     float  tracking = 0;    // More or less space after each letter.
+    bool   caps  = false;   // The capital letters are in the vertical center of a box. The default is the full height of the letters.
     bool   operator==(const Font &) const = default;
 };
 enum class Align : uint8_t { left, center, right };
@@ -150,6 +152,7 @@ class Canvas : NoCopy {
 
     // One line, in the vertical center of the box. Text that does not fit ends with "…".
     void text(Rect box, std::string_view s, const Font & f, Color c, Align align = Align::left);
+    void text(Rect box, std::string_view s, const Font & f, const Gradient & g, Align align = Align::left);  // From the top of the letters to their baseline.
     void text(Point at, const TextBlock & block);
     // An SF Symbol in the center of the box. `size` is the size of the text next to it. A symbol that is too large shrinks.
     // `plain` draws it exactly as macOS does, for glass. Without it, the lines are a little heavier, for the pages.

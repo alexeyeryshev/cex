@@ -260,6 +260,11 @@ TEST("the router finds the server only on this Mac") {
     CHECK_EQ(find_endpoint().port, 2222);
     CHECK(::unlink((dir / "opencode/service-b.json").c_str()) == 0 && ::symlink((dir / "opencode/other.json").c_str(), (dir / "opencode/service-b.json").c_str()) == 0);
     CHECK_EQ(find_endpoint().port, 3333);
+    // A file without the number of its process counts.
+    for (const std::string_view pid : { "", R"("pid":null,)", R"("pid":"7",)" }) {
+        CHECK(write_file(dir / "opencode/service-c.json", std::format(R"({{{}"url":"http://127.0.0.1:5555"}})", pid)).has_value());
+        CHECK_EQ(find_endpoint().port, 5555);
+    }
     before.empty() ? ::unsetenv("XDG_STATE_HOME") : ::setenv("XDG_STATE_HOME", before.c_str(), 1);
 }
 
@@ -446,7 +451,7 @@ TEST("the card sends an annotation to the chosen session") {
     ui::Stage    stage([&](ui::Ui & ui) {
         ui::Column page(ui, { 0, 0, 640, 600 });
         picker.draw(page);
-    }, { 640, 400 }, ui::make_theme(true, false));
+    }, { 640, 400 }, ui::make_theme(true));
     // Waits for the text and then draws the card.
     const auto shows = [&](std::string_view text) {
         const bool good = run_until([&] { return note == text; });
@@ -510,6 +515,9 @@ TEST("the command line works without an app") {
     CHECK_EQ(run("undo cap-1"), "error: gone\n1");
     CHECK_EQ(run("send x"), "error: expected <bundle_dir> <session_id> [title]\n2");
     CHECK_EQ(run("status --port 0"), "error: invalid --port (expected 1..=65535)\n2");
+    const std::string typed = std::format("+{}", d.server.port);
+    const auto        near  = router_command(std::vector<std::string_view>{ "status", "--host", " LocalHost ", "--port", typed }, d.temp / "annotation-router", parcel);
+    CHECK(near.code == 0 && near.out.contains("opencode=true"));
     CHECK_EQ(run("status --what"), "error: unknown option '--what'\n2");
     CHECK(run("nothing").ends_with("undo|learn|refuse>\n2"));
     before.empty() ? ::unsetenv("XDG_STATE_HOME") : ::setenv("XDG_STATE_HOME", before.c_str(), 1);

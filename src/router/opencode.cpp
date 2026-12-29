@@ -71,9 +71,9 @@ Endpoint find_endpoint() {
     for (const std::string & name : names) {
         const auto text = read_private(folder + "/" + name, 16'384);
         const auto json = text ? json::parse(*text) : std::nullopt;
-        // The file of a server that crashed stays there, so its process must exist.
+        // The file of a server that crashed stays there, so its process must exist. A file can have no number of a process.
         const auto pid = static_cast<pid_t>(json ? json->num("pid") : 0);
-        if (pid > 0 && (::kill(pid, 0) == 0 || errno == EPERM)) return parse_service(*text).value_or(Endpoint{});
+        if (json && (!json->find("pid") || !json->find("pid")->number() || (pid > 0 && (::kill(pid, 0) == 0 || errno == EPERM)))) return parse_service(*text).value_or(Endpoint{});
     }
     return {};
 }

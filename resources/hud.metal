@@ -3,8 +3,8 @@
 #include <metal_stdlib>
 using namespace metal;
 
-enum class Kind : uint { pill, glow, gradient, glass, curve, rim, edge, buttons, text, word, plate };
-enum class Rim : uint { sanguine, garnet, flare, pearl, split, prism };
+enum class Kind : uint { pill, glow, gradient, glass, curve, rim, edge, island, buttons, text, word, plate };
+enum class Rim : uint { sanguine, garnet, flare, pearl, split, prism, grail };
 
 struct Shape {
     float4 rect, clip, fill, line, a, b;
@@ -143,27 +143,40 @@ static float3 rim_color(Rim rim, float3 light, float power, float2 q, float dept
         float3 bands = bell(float3(d + shift, d, d - shift) / width), tint = mix(float3(1, 0.49, 0.15), float3(0.12, 0.52, 1), smoothstep(-0.52, 0.58, d));
         return mix(light, power * mix(tint, bands, 0.72), settled * (0.42 + 0.39 * energy + 0.15 * onset));
     }
-    const float3 wine = float3(0.63, 0.003, 0.027), red = float3(1, 0.014, 0.044);
     float skin = lip * (0.32 + 0.68 * energy), focus = bell((q.y + 0.46 - 0.81 * onset) / 0.43);
+    if (rim == Rim::grail) {  // Gold, and nearly white where the light is strong.
+        const float3 bronze = float3(0.66, 0.225, 0.022), gold = float3(1, 0.52, 0.085), white = float3(1, 0.86, 0.52);
+        return power * mix(mix(bronze, gold, 0.45 + 0.55 * bell((depth - 1.25) / 1.52)), white, saturate(skin * (0.30 + 0.70 * focus) + 0.25 * onset * lip));
+    }
+    const float3 wine = float3(0.63, 0.003, 0.027), red = float3(1, 0.014, 0.044);
     if (rim == Rim::garnet) return power * mix(mix(wine, red, 0.32 + 0.68 * skin), float3(1, 0.53, 0.43), 0.62 * skin * focus);
     if (rim == Rim::sanguine) return power * mix(mix(wine, red, 0.59 + 0.41 * bell((depth - 1.25) / 1.52)), float3(1, 0.39, 0.24), bell((depth - 0.72) / 0.39) * focus * (0.21 + 0.55 * onset));
     float flash = bell((q.y - 0.56 + 1.16 * onset) / 0.61);
     return power * mix(mix(float3(0.91, 0.006, 0.028), float3(1, 0.17, 0.032), flash), float3(1, 0.76, 0.56), skin * flash * 0.85);
 }
 
-// The edge of the Live Words pill. A light runs around it, and then it stays at the right end and follows the voice.
-static float4 rim(device const Shape & s, float2 p, float2 extent, float depth, float scale) {
-    float  dock = saturate(s.a.y), voice = smoothstep(0.03, 0.92, s.a.z), onset = saturate(s.a.w), energy = 0.55 * voice + 0.45 * onset, aa = 0.5 / scale;
+// A light on the edge of a pill. It runs around the pill, and then it stays at home and follows the voice.
+struct Light {
+    float4 motion;            // The angle, the dock, the voice, and the onset, as in `RimGlow`.
+    Rim    color;
+    float4 buttons = 0;
+    float  zoom    = 1;       // How far the light goes into the glass.
+    bool   left    = false;   // Its home is the left end of the pill, not the right end. The quiet reflection stays at the top left.
+};
+static float4 rim(Light l, float2 p, float2 extent, float depth, float aa) {
+    depth /= l.zoom, aa /= l.zoom;
+    float  dock = saturate(l.motion.y), voice = smoothstep(0.03, 0.92, l.motion.z), onset = saturate(l.motion.w), energy = 0.55 * voice + 0.45 * onset;
     float  radius = max(min(extent.x, extent.y), 1.0), flat = max(extent.x - radius, 0.0), length = flat / radius, round = 2 * M_PI_F + 4 * length;
-    float2 q = p / radius;
-    bool   red = s.rim <= Rim::flare;
+    float2 q = p / radius, home = l.left ? -q : q;
+    bool   red = l.color <= Rim::flare, gold = l.color == Rim::grail;
+    flat /= l.zoom;
 
-    float at = (s.a.x / (2 * M_PI_F) - rint(s.a.x / (2 * M_PI_F))) * round, gap = 0.44 + 0.13 * energy;
-    float head = 0.86 * spot(q, on_edge(at, length, round), 0.32 + 0.09 * energy);
-    float tail = 0.40 * spot(q, on_edge(at - gap, length, round), 0.45 + 0.12 * energy) + 0.18 * spot(q, on_edge(at - 2 * gap, length, round), 0.59 + 0.15 * energy);
+    float at = (l.motion.x / (2 * M_PI_F) - rint(l.motion.x / (2 * M_PI_F))) * round, gap = 0.44 + 0.13 * energy;
+    float head = 0.86 * spot(home, on_edge(at, length, round), 0.32 + 0.09 * energy);
+    float tail = 0.40 * spot(home, on_edge(at - gap, length, round), 0.45 + 0.12 * energy) + 0.18 * spot(home, on_edge(at - 2 * gap, length, round), 0.59 + 0.15 * energy);
 
-    float away = max(length - q.x, 0.0) / (1 + 0.48 * s.b.x), near = exp(-away / (1.28 + 0.48 * energy)), far = exp(-away / (2.25 + 0.70 * energy));
-    float apex = exp(-0.54 * q.y * q.y) * smoothstep(length - 0.95, length + 0.95, q.x);
+    float away = max(length - home.x, 0.0) / (1 + 0.48 * l.buttons.x), near = exp(-away / (1.28 + 0.48 * energy)), far = exp(-away / (2.25 + 0.70 * energy));
+    float apex = exp(-0.54 * q.y * q.y) * smoothstep(length - 0.95, length + 0.95, home.x);
     float hot = mix(head, 0.64 * apex + 0.28 * near, dock), cool = mix(tail, 0.50 * near + 0.14 * far, dock);
 
     float lip = bell((depth - 0.72) / (0.42 + 0.09 * onset + 0.65 * aa)), bevel = bell((depth - 1.38) / (0.86 + 0.22 * onset + aa));
@@ -177,35 +190,57 @@ static float4 rim(device const Shape & s, float2 p, float2 extent, float depth, 
     float middle = (0.001 + 0.022 * (0.52 * voice + 0.48 * onset)) * exp(-1.35 * dot(q, q)) * circle;
     float inner = (0.014 + 0.095 * voice + 0.105 * onset) * exp(-depth / (3.6 + 3.6 * near + 1.8 * energy)) * near * near * 0.58 * dock;
     hot += 0.42 * middle + 0.36 * inner, cool += 0.66 * middle + 0.74 * inner;
-    if (s.rim == Rim::sanguine) hot += bell((depth - 1.62) / 3.65) * dock * near * near * (0.048 + 0.22 * energy + 0.12 * onset);
-    if (s.rim == Rim::flare) hot += bell((depth - 1.62) / 2.75) * dock * near * near * (0.048 + 0.22 * energy + 0.12 * onset);
-    float3 light = rim_color(s.rim, float3(1, 0.996, 0.99) * hot + float3(0.78, 0.90, 1) * cool, hot + cool, q, depth, energy, onset, dock * near, lip);
+    if (l.color == Rim::sanguine || gold) hot += bell((depth - 1.62) / 3.65) * dock * near * near * (0.048 + 0.22 * energy + 0.12 * onset);
+    if (l.color == Rim::flare) hot += bell((depth - 1.62) / 2.75) * dock * near * near * (0.048 + 0.22 * energy + 0.12 * onset);
+    float3 light = rim_color(l.color, float3(1, 0.996, 0.99) * hot + float3(0.78, 0.90, 1) * cool, hot + cool, q, depth, energy, onset, dock * near, lip);
     if (red) light += float3(0.10, 0.045, 0.023) * head * band * energy * (1 - dock);
 
     // The quiet reflection at the top left, and the light on the buttons.
-    float  reflection = (0.032 + 0.20 * exp(-1.24 * length_squared(q + float2(length + M_SQRT1_2_F, M_SQRT1_2_F)))) * lip + (red ? lip * (0.065 + 0.095 * circle) : 0);
-    float3 buttons = button_light(q, length, depth, band, s.b);
+    float  reflection = (0.032 + 0.20 * exp(-1.24 * length_squared(q + float2(length + M_SQRT1_2_F, M_SQRT1_2_F)))) * lip + (red || gold ? lip * (0.065 + 0.095 * circle) : 0);
+    float3 buttons = button_light(q, length, depth, band, l.buttons);
     float  total = reflection + hot + cool + largest(buttons), knee = total / mix(0.58, 0.82, dock);
     float  gain = smoothstep(-aa, 1.55 * aa, depth) * rsqrt(1 + knee * knee), dark = 0.54 * (1 - smoothstep(0.0, 0.42 + aa, depth));
-    return float4((float3(red ? float3(1, 0.19, 0.23) : float3(0.97, 0.98, 1)) * reflection + light + buttons) * gain, total * gain + dark * (1 - total * gain));
+    float3 glass = red ? float3(1, 0.19, 0.23) : gold ? float3(1, 0.62, 0.22) : float3(0.97, 0.98, 1);
+    return float4((glass * reflection + light + buttons) * gain, total * gain + dark * (1 - total * gain));
 }
 
-// The edge of the waveform pill on native glass: light from the top left, and a weak reflection at the bottom right.
-static float4 edge(float voice, float2 p, float2 extent, float depth, float scale) {
+// Clear glass: light from the top left, and a weak reflection at the bottom right.
+struct Wall {
+    float line, at, width, quiet;  // The bright line at the edge: its strength, place, and width, and the part of it that is everywhere.
+    float glow, reach, dark;       // The light behind the line, and the dark line that shows the edge above a bright window.
+};
+constant Wall kPillWall = { 0.34, 0.75, 0.288, 0.008, 0.065, 1.152, 0.56 }, kIslandWall = { 0.23, 0.9425, 0.456, 0.100, 0.180, 2.304, 0.30 };
+static float4 edge(constant Wall & w, float voice, float2 p, float2 extent, float depth, float aa) {
     float2 n = pill_normal(p, extent, min(max(min(extent.x, extent.y) * 0.90, 8.0), max(extent * 0.72, 2.0)));
     const float2 sun = float2(-0.7809, -0.6247);
-    float  facing = dot(n, sun), along = dot(p / extent, sun), aa = 0.5 / scale;
+    float  facing = dot(n, sun), along = dot(p / extent, sun);
     float  key = pow(saturate(facing), 3.4) * smoothstep(0.15, 1.0, along), back = 0.55 * pow(saturate(-facing), 3.8) * smoothstep(0.15, 1.0, -along);
-    float  line = bell((depth - 0.75) / (0.288 + 0.5 * aa)) * 0.34 * (max(key, back) + 0.008) * (1 + 0.30 * voice);
-    float  spill = 0.065 * exp(-depth / 1.152) * (1 - exp(-depth / max(0.35, aa))) * (0.10 + 0.90 * saturate(key + 0.85 * back)) * (1 + 0.45 * voice);
-    return float4(float3(line + spill), saturate(0.56 * (1 - smoothstep(0.0, 0.42 + aa, depth)) + line + spill));
+    float  line = bell((depth - w.at) / (w.width + 0.5 * aa)) * w.line * (max(key, back) + w.quiet) * (1 + 0.30 * voice);
+    float  spill = w.glow * exp(-depth / w.reach) * (1 - exp(-depth / max(0.35, aa))) * (0.10 + 0.90 * saturate(key + 0.85 * back)) * (1 + 0.45 * voice);
+    return float4(float3(line + spill), saturate(w.dark * (1 - smoothstep(0.0, 0.42 + aa, depth)) + line + spill));
+}
+
+// The edge of a glass island. The colors cover the clear glass: red light, a quiet amber light in a pause, and a green light for "sent".
+static float4 island(device const Shape & s, float2 p, float2 extent, float radius, float depth, float aa) {
+    // The light is made for a pill. A tall sheet is a pill with its middle pulled apart: `y` runs as on the pill near the top and the bottom.
+    float  open = extent.y / radius - 1, wall = max(extent.y - abs(p.y), 0.0), tall = radius * exp(-wall / radius) * (1 - exp(-3 * abs(p.y) / radius));
+    float2 at = float2(p.x, sign(p.y) * mix(min(abs(p.y), radius), tall, smoothstep(0.0, 1.2, open))), pill = float2(extent.x, radius);
+    float  reach = 1 - smoothstep(0.1, 1.2, open) * smoothstep(18.0, 92.0, p.y + extent.y);  // On a sheet, the colors stay at the top.
+    float  red = s.b.y * reach, amber = s.b.z * reach, green = s.b.w, loose = 1 - saturate(s.a.y), zoom = 1 + 0.22 * loose;
+
+    float  left = 1 - smoothstep(0.0, 64.0, p.x + extent.x - radius);
+    float4 light = edge(kIslandWall, 0, at, pill, max(depth, 0.0), aa) * ((1 - red) * (1 - 0.62 * amber * left));
+    if (red > 0) light += rim({ s.a, Rim::sanguine, 0, zoom, true }, at, pill, depth, aa) * (red * (1 + 0.30 * loose));
+    if (amber > 0) light += rim({ float4(0, 1, 0.34, 0.10), Rim::pearl, 0, 1, true }, at, pill, depth, aa) * float4(1, 0.46, 0.07, 0.8) * (1.1 * amber);
+    if (green > 0) light += rim({ float4(0, 1, 0.42, 0.42), Rim::pearl, 0, zoom, true }, at, pill, depth, aa) * float4(0.13, 0.92, 0.42, 0.8) * green;
+    return light;
 }
 
 // A window stores its colors in sRGB but its alpha as it is. Without more alpha, the weakest light disappears.
 static float4 visible(float4 c, float amount, float2 pixel) {
     float3 light = saturate(c.rgb + noise(pixel) * (0.06 + sqrt(saturate(c.rgb)))) * amount;
     float  peak = encoded(largest(light));
-    return peak < 0.5 / 255 ? float4(0, 0, 0, c.a * amount) : float4(light, max(c.a * amount, peak));
+    return peak < 0.5 / 255 ? float4(0, 0, 0, saturate(c.a) * amount) : float4(light, max(saturate(c.a) * amount, peak));
 }
 
 fragment float4 shape_color(Corner in [[stage_in]], device const Shape * shapes [[buffer(0)]], constant Frame & frame [[buffer(1)]]) {
@@ -216,12 +251,19 @@ fragment float4 shape_color(Corner in [[stage_in]], device const Shape * shapes 
     if (s.kind == Kind::gradient) return dithered(mix(s.fill, s.line, saturate(p.y / s.rect.w + 0.5)), in.at.xy);
     if (s.kind == Kind::curve) return s.fill * curve(at, s.rect.xy, s.rect.zw, s.a.xy, s.a.z, frame.scale);
 
+    if (s.kind == Kind::island) {
+        float  radius = clamp(s.b.x, 1.0, min(extent.x, extent.y)), soft = 0.75 / frame.scale;
+        float2 k = abs(p) - extent + radius;
+        float  depth = radius - length(max(k, 0)) - min(max(k.x, k.y), 0.0);
+        return visible(island(s, p, extent, radius, depth, soft), saturate(0.5 + 0.5 * depth / soft) * s.alpha, in.at.xy);
+    }
+
     float distance = pill_distance(p, extent), depth = max(-distance, 0.0), amount = covered(distance, frame.scale) * s.alpha;
     if (s.kind == Kind::pill) return pill(s, p, extent, distance, frame.scale, in.at.xy);
     if (amount <= 0) discard_fragment();
     if (s.kind == Kind::glass) return dithered(glass(s, p, extent, distance, frame.scale), in.at.xy);
-    if (s.kind == Kind::rim) return visible(rim(s, p, extent, -distance, frame.scale), amount, in.at.xy);
-    if (s.kind == Kind::edge) return visible(edge(saturate(s.a.x), p, extent, depth, frame.scale), amount, in.at.xy);
+    if (s.kind == Kind::rim) return visible(rim({ s.a, s.rim, s.b }, p, extent, -distance, 0.5 / frame.scale), amount, in.at.xy);
+    if (s.kind == Kind::edge) return visible(edge(kPillWall, saturate(s.a.x), p, extent, depth, 0.5 / frame.scale), amount, in.at.xy);
     float3 light = button_light(p / extent.y, extent.x / extent.y - 1, depth, bell((depth - 0.72) / (0.42 + 0.325 / frame.scale)), s.b);
     return visible(float4(light, largest(light)), amount, in.at.xy);
 }

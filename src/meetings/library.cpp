@@ -109,8 +109,10 @@ Result<> copy_hex_meeting(const std::string & from, const std::string & to, std:
 
 }  // namespace
 
+std::string standard_exports() { return data_path("Cex Meetings"); }
+
 MeetingLibrary MeetingLibrary::standard(const Settings & s) {
-    return { data_path("meetings"), trim(s.meetings_output_folder).empty() ? data_path("Cex Meetings") : std::string(trim(s.meetings_output_folder)), s.meetings_descriptive_filenames };
+    return { data_path("meetings"), trim(s.meetings_output_folder).empty() ? standard_exports() : std::string(trim(s.meetings_output_folder)), s.meetings_descriptive_filenames };
 }
 
 Result<> save_manifest(const Meeting & m) { return write_file(m.folder + "/manifest.json", to_json(m) + '\n'); }
@@ -217,12 +219,12 @@ Result<size_t> MeetingLibrary::delete_turn(const std::string & id, const Meeting
     return m ? Result<size_t>(count) : std::unexpected(m.error());
 }
 
-Result<> MeetingLibrary::remove(const Meeting & meeting, const Trash & trash) const {
+Result<> MeetingLibrary::remove(const Meeting & meeting, const Trash & trash, bool exported) const {
     const auto m = load(meeting.folder);
     if (!m) return std::unexpected(m.error());
     if (m->in_progress) return fail("stop the active recording before deleting it");
     if (!trash(m->folder)) return fail("could not move {} to the Trash", m->folder);
-    if (extension(m->export_path) == "md" && file_exists(m->export_path)) (void) trash(m->export_path);
+    if (exported && extension(m->export_path) == "md" && file_exists(m->export_path)) (void) trash(m->export_path);
     return {};
 }
 
@@ -243,6 +245,14 @@ Result<MeetingLibrary::Copied> MeetingLibrary::import_hex(const std::string & fr
     return out;
 }
 
+std::vector<Meeting> unfinished_meetings(std::span<const Meeting> meetings, Retention keep, int64_t now) {
+    const auto limit = cutoff(keep == Retention::off ? Retention::week : keep, now);
+    return meetings | std::views::filter([&](const Meeting & m) {
+               return !m.in_progress && m.status == MeetingStatus::interrupted && m.error.empty() && !m.imported && m.retention_applies && !m.audio_removed_at_ms
+                   && (!limit || m.created_at_ms > *limit);
+           })
+         | std::ranges::to<std::vector>();
+}
 std::vector<Meeting> expired_meetings(std::span<const Meeting> meetings, Retention keep, int64_t now) {
     const auto limit = cutoff(keep == Retention::off ? Retention::week : keep, now);
     return meetings | std::views::filter([&](const Meeting & m) {

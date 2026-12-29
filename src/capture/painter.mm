@@ -98,7 +98,7 @@ Rect Painter::visible(const Mark & m) const {
     const float x = std::clamp(std::round(r.x), 0.f, size.w), y = std::clamp(std::round(r.y), 0.f, size.h);
     return { x, y, std::clamp(std::round(r.right()), 0.f, size.w) - x, std::clamp(std::round(r.bottom()), 0.f, size.h) - y };
 }
-Painter::Patch Painter::make_patch(const State & s, const Mark & m, size_t below) {
+Painter::Patch Painter::make_patch(const State & s, const Mark & m, size_t below, int hidden) {
     const Rect  r        = visible(m);
     const Size  size     = picture_.pixels();
     const float strength = static_cast<float>(m.style.strength);
@@ -108,7 +108,7 @@ Painter::Patch Painter::make_patch(const State & s, const Mark & m, size_t below
         c.fill({ 0, 0, r.w, r.h }, kWhite);
         Canvas part(c, { -r.x, -r.y }, 1);
         part.image({ 0, 0, size.w, size.h }, picture_, 0, Fit::stretch);
-        marks(part, s, below);
+        marks(part, s, below, hidden);
     });
     const auto beside = [](bool picture_ends) { return picture_ends ? std::nullopt : std::optional(rgba(0xffffff)); };
     if (m.style.mask == Mask::pixelate) pixelate(b, (2 + 0.24f * strength) * scale_);
@@ -116,15 +116,17 @@ Painter::Patch Painter::make_patch(const State & s, const Mark & m, size_t below
     else blur(b, (1 + 0.24f * strength) * scale_, { beside(r.x == 0), beside(r.y == 0), beside(r.right() == size.w), beside(r.bottom() == size.h) });
     return { .dim = s.dim, .area = r, .image = b.image() };
 }
-const Painter::Patch & Painter::patch(const State & s, size_t index) {
+const Painter::Patch & Painter::patch(const State & s, size_t index, int hidden) {
     const auto & mark = s.marks[index];
     const Rect   area = visible(*mark);
     std::vector<std::shared_ptr<const Mark>> below;
-    for (const auto & m : std::span(s.marks).first(index))
-        if (m->tool == Tool::spotlight || bounds(*m, scale_).inset(-30 * scale_).touches(area)) below.push_back(m);
+    for (size_t i = 0; i < index; ++i) {
+        const auto & m = s.marks[i];
+        if (static_cast<int>(i) != hidden && (m->tool == Tool::spotlight || bounds(*m, scale_).inset(-30 * scale_).touches(area))) below.push_back(m);
+    }
     auto known = std::ranges::find(patches_, mark, &Patch::mark);
     if (known != patches_.end() && known->below == below && known->dim == s.dim) return *known;
-    Patch made = make_patch(s, *mark, index);
+    Patch made = make_patch(s, *mark, index, hidden);
     made.mark  = mark;
     made.below = std::move(below);
     // Drawing the marks below can move the patches, so this looks for the place only now.
@@ -138,7 +140,7 @@ void Painter::marks(Canvas & c, const State & s, size_t count, int hidden) {
         if (static_cast<int>(i) == hidden) continue;
         if (m.tool != Tool::redact || m.style.mask == Mask::black) draw_mark(c, m, scale_, s.dim, picture_.pixels());
         else if (c.cg())
-            if (const Patch & p = patch(s, i); p.image) c.image(p.area, p.image, 0, m.style.mask == Mask::pixelate ? Fit::pixels : Fit::stretch);
+            if (const Patch & p = patch(s, i, hidden); p.image) c.image(p.area, p.image, 0, m.style.mask == Mask::pixelate ? Fit::pixels : Fit::stretch);
     }
 }
 

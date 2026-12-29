@@ -1,8 +1,8 @@
 # Builds build/Cex.app. Requires only the Xcode command line tools.
 #
-#   make -j              The app, optimized for release.
-#   make -j DEV=1        The app without link-time optimization, in build/dev. Fast to build again.
-#   make -j test         All unit tests, with the address and undefined-behavior sanitizers.
+#   make -j8             The app, optimized for release. A `-j` without a number starts all compilers at the same time.
+#   make -j8 DEV=1       The app without link-time optimization, in build/dev. Fast to build again.
+#   make -j8 test        All unit tests, with the address and undefined-behavior sanitizers.
 #   make test-text       The tests of one module: tests/unit/text.cpp. ONLY="part of a name" runs some of them.
 #   make test-app        The tests of the complete app: tests/app.py.
 #   make check-text      Compiles one module and the modules that it uses.

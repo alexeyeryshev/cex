@@ -44,7 +44,11 @@ struct EventTap::Impl {
     std::thread                thread;
     CFRunLoopRef               loop = nullptr;
     Fn<void(const KeyEvent &)> on_event;
-    Timer                      retry;
+    Hotkeys                    hotkeys{ [this](const KeyEvent & e) {  // After the end of Secure Input, the tap gets the key too.
+        if (e.kind != KeyEvent::Kind::down || IsSecureEventInputEnabled()) on_event(e);
+    } };
+    bool                       offered = false;  // Some hotkeys are on. Only the thread of the tap uses this.
+    Timer                      soon, look;
     Alive                      alive;
 
     Impl() {
@@ -57,7 +61,7 @@ struct EventTap::Impl {
             center, this,
             [](CFNotificationCenterRef, void * self, CFStringRef, const void *, CFDictionaryRef) {
                 auto & tap = *static_cast<Impl *>(self);
-                if (tap.on_event) tap.retry = Timer::once(300ms, [&tap] { tap.open(); });
+                if (tap.on_event) tap.soon = Timer::once(300ms, [&tap] { tap.open(); });
             },
             CFSTR("com.apple.accessibility.api"), nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
     }
@@ -74,8 +78,11 @@ struct EventTap::Impl {
 
     // Follows the permissions. A tap that lost its right must go at once, because each key of the user would wait for it.
     void open() {
-        const bool   full = AXIsProcessTrusted();
+        const bool   full = can_press_keys();
         const Access now  = full ? Access::full : CGPreflightListenEventAccess() ? Access::listen : Access::none;
+        // macOS does not tell about each new right. The user can give it while the app has no window, and then expects that the shortcut works.
+        if (full) look.stop();
+        else if (!look) look = Timer(1s, [this] { can_press_keys() ? open() : void(); }, 500ms);
         if (now == access) return;
         close();
         if (now == Access::none) return;
@@ -116,7 +123,9 @@ struct EventTap::Impl {
         }
         for (auto & tap : taps)
             if (tap.port) CFMachPortInvalidate(tap.port.get()), tap.port.reset();
-        access = Access::none;
+        hotkeys.set({}, 0);
+        offered = false;
+        access  = Access::none;
     }
 
     // On the thread of the tap.
@@ -133,10 +142,25 @@ struct EventTap::Impl {
             answer = reader.read(type, event, now);
         }
         if (answer.event) send(*answer.event);
+        if (type == kCGEventFlagsChanged) offer_hotkeys(mods_from_flags(CGEventGetFlags(event)));
         return answer.taken;
+    }
+    // While another app uses Secure Input, the tap gets only the modifiers. So a shortcut becomes a hotkey of macOS from the
+    // press of its modifiers until their release.
+    void offer_hotkeys(Mods held) {
+        std::vector<Hotkeys::Key> keys;
+        if (IsSecureEventInputEnabled()) {
+            const std::scoped_lock lock(mutex);
+            keys = reader.next_keys(held);
+        }
+        if (keys.empty() && !offered) return;
+        offered = !keys.empty();
+        on_main([this, keys = std::move(keys), held, w = alive.weak()] { w.expired() ? void() : hotkeys.set(keys, held); });
     }
     // macOS stops a tap that is slow, for example while the Mac wakes up. The app then missed some events.
     void enable_again(Tap & tap, Clock::time_point now) {
+        // It also stops a tap that has no right anymore.
+        if (reader.can_take && !can_press_keys()) return on_main([this, w = alive.weak()] { w.expired() ? void() : open(); });
         std::vector<KeyEvent> missed;
         {
             const std::scoped_lock lock(mutex);

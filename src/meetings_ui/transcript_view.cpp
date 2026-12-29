@@ -10,6 +10,7 @@ namespace {
 constexpr Font  kText{ .size = 14 }, kName{ .size = size::sub, .weight = Weight::medium };
 constexpr float kLine = 20.5f, kLetter = 6.9f;  // The height of a line, and the usual width of a letter.
 constexpr float kPause = 22, kHead = 19, kGap = 16;
+constexpr float kTime = 68;                     // The width of the time.
 constexpr float kNear = 300;                    // So far from the view, a turn gets its real height before it shows.
 
 float guess(std::string_view text, float width) { return kLine * std::ceil(static_cast<float>(count_chars(text)) * kLetter / std::max(width, 1.f)); }
@@ -90,10 +91,10 @@ void TranscriptView::draw(Ui & ui, Row & row, Rect r, bool editable) {
         if (f.submitted) name(turn, edit_.name);
         if (f.submitted || f.cancelled || left) edit_.at = -1, ui.focus_none();
     } else {
-        const Rect  who{ r.x, r.y, text_width(turn.label, kName) + 1, 16 };
+        const Rect  who{ r.x, r.y, std::min(text_width(turn.label, kName) + 1, r.w - kTime - 8.5f - size::icon_hit), 16 };
         const Touch on = can_name ? ui.touch(who, { .label = turn.label, .tooltip = "Rename Speaker" }) : Touch{};
         c.text(who, turn.label, kName, on.hover ? t.text : t.text2);
-        c.text({ who.right() + 8.5f, r.y + 0.5f, 68, 15 }, meeting_time(turn.start_ms), { .size = size::micro, .digits = true }, t.text3);
+        c.text({ who.right() + 8.5f, r.y + 0.5f, kTime, 15 }, meeting_time(turn.start_ms), { .size = size::micro, .digits = true }, t.text3);
         if (on.clicked) edit_ = { turn.start_ms, turn.label };
     }
     c.text({ r.x, r.y + kHead }, *row.text);

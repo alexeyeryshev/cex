@@ -11,7 +11,8 @@ std::optional<int64_t> parse_meeting_time(std::string_view text);       // The s
 int64_t                local_utc_offset(int64_t ms);                    // The offset of this Mac at a time, in seconds.
 std::string            clock_label(int64_t ms, int64_t utc_offset);     // "3:04 PM"
 std::string            date_label(int64_t ms, int64_t utc_offset);      // "2026-12-28"
-std::string            day_label(const Meeting & m, int64_t now);       // "Today", "Yesterday", or the date.
+std::string            day_label(int64_t ms, int64_t utc_offset, int64_t now);  // "Today", "Yesterday", or the date.
+inline std::string     day_label(const Meeting & m, int64_t now) { return day_label(m.created_at_ms, m.utc_offset(), now); }
 std::string            standard_title(std::string_view app, int64_t created_at_ms, int64_t utc_offset);  // "Zoom call — 3:04 PM"
 
 // Lines of one person without a pause of more than 3 seconds.

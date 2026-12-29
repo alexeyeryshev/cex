@@ -18,6 +18,13 @@ using namespace std::string_view_literals;
 std::string single_spaced(std::string_view s) { return join(split_words(s), " "); }
 std::string short_text(std::string_view s) { return std::string(trim(cut(single_spaced(s), 64))); }
 
+// The rules of the terms, by their folded phrase. The first rule for a phrase wins, as in the text.
+std::unordered_map<std::string, std::string_view> rules_by_phrase(std::span<const Term> terms) {
+    std::unordered_map<std::string, std::string_view> out;
+    for (const auto & rule : steps::rules_of({}, terms)) out.try_emplace(folded(rule.find), rule.with);
+    return out;
+}
+
 void add_sound(Term & t, std::string_view sound) {
     auto       s    = short_text(sound);
     const auto same = [&](const std::string & other) { return equal_folded(other, s); };
@@ -173,6 +180,22 @@ void merge_terms(std::vector<Term> & terms, std::span<const Term> more) {
         for (const auto & sound : m.sounds_like) add_sound(*at, sound);
     }
 }
+bool has_phrase(std::span<const Term> terms, std::string_view phrase) {
+    const auto same = [&](const std::string & words) { return equal_folded(words, phrase); };
+    return std::ranges::any_of(terms, [&](const Term & t) { return same(t.term) || std::ranges::any_of(t.sounds_like, same); });
+}
+void remove_doubles(std::vector<Replacement> & rules, std::span<const Term> terms) {
+    const auto known = rules_by_phrase(terms);
+    std::erase_if(rules, [&](const Replacement & r) {
+        const auto at = known.find(folded(r.find));
+        return r.whole_word && at != known.end() && at->second == r.with;
+    });
+}
+size_t count_term_rules(std::span<const Term> terms, std::span<const Replacement> rules) {
+    auto more = rules_by_phrase(terms);
+    for (const auto & r : rules) more.erase(folded(r.find));
+    return more.size();
+}
 
 std::string print_csv(std::span<const Term> terms) {
     std::string out = "term,sounds_like\n";
@@ -260,11 +283,6 @@ void write_screen_words(std::string & t, std::span<const std::string> words) {
 }
 
 std::vector<SpeechTerm> speech_vocabulary(const Settings & s, std::span<const std::string> screen_words) {
-    const auto folded = [](std::string_view text) {
-        std::string key;
-        for (size_t i = 0; i < text.size();) append(key, fold_case(next_char(text, i)));
-        return key;
-    };
     std::vector<SpeechTerm>                 out;
     std::unordered_map<std::string, size_t> index;   // By the folded term.
     std::unordered_set<std::string>         sounds;  // The first rule for a sound wins, as in the text.

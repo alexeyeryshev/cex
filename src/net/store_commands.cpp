@@ -1,20 +1,23 @@
 #include "store_commands.hpp"
 
+#include "../base/version.hpp"
+
 #include <algorithm>
+#include <mach/mach.h>
 #include <memory>
+#include <unistd.h>
 
 namespace cex {
 namespace {
-
-// The names in Hex 4 that are different here.
-std::string_view setting_name(std::string_view key) { return key == "scope_style" ? "scope" : key; }
 
 // All settings except the text rules of the user.
 std::string settings_json(const Settings & s) {
     json::Writer w;
     w.open()("model", file_name(s.model_path))("scope_style", name_of(s.scope));
     for_each_field<Settings>([&](const auto & f) {
-        if constexpr (!detail::kIsVector<std::remove_cvref_t<decltype(s.*f.member)>>) to_json(w.key(f.name), s.*f.member);
+        using T = std::remove_cvref_t<decltype(s.*f.member)>;
+        if constexpr (std::same_as<T, std::vector<Binding>> || std::same_as<T, std::optional<Binding>>) w(f.name, *setting_text(s, f.name));
+        else if constexpr (!detail::kIsVector<T>) to_json(w.key(f.name), s.*f.member);
     });
     return w.close().text();
 }
@@ -60,24 +63,25 @@ std::string word_changes(std::string_view before, std::string_view after) {
 }
 
 void add_store_commands(Commands & commands, SettingsStore & settings, HistoryStore & history) {
-    commands.on("get", [&](std::string key) -> Reply { return key.empty() ? fail("missing key") : Reply(setting_text(*settings, setting_name(key)).value_or("")); });
+    commands.on("get", [&](std::string key) -> Reply { return key.empty() ? fail("missing key") : Reply(setting_text(*settings, key).value_or("")); });
     commands.on("set", [&](std::string words) -> Reply {
         const size_t           space = words.find(' ');
         const std::string_view key = std::string_view(words).substr(0, space), value = space == words.npos ? "" : trim(std::string_view(words).substr(space));
         if (value.empty()) return fail("usage: set <key> <value>");
-        const auto now = change_setting(settings, setting_name(key), value);
+        const auto now = change_setting(settings, key, value);
         return now ? Reply(std::format("ok {}={}", key, *now)) : now;
     });
     commands.on("settings --json|settings json", [&] { return Reply(settings_json(*settings)); });
     add_setting(commands, settings, "scope", "scope");
     add_setting(commands, settings, "motion", "hud_motion");
     commands.on("height", [&](std::string words) -> Reply {
-        const auto height = parse_double(words);
+        const auto height = parse_decimal(words);
         if (!height) return fail("invalid height (expected 26|28|30)");
         const auto now = change_setting(settings, "hud_height", *height < 27 ? "26" : *height < 29 ? "28" : "30");
         return now ? Reply("ok height=" + *now) : now;
     });
     commands.on("snippets", [&](std::string rules) -> Reply {
+        if (rules.empty()) return fail("usage: snippets <trigger=>text;trigger=>text> (\"get snippets\" shows them)");  // Not an empty list.
         const auto now = change_setting(settings, "snippets", rules);
         return now ? Reply(std::format("ok snippets={}", settings->snippets.size())) : now;
     });
@@ -136,14 +140,35 @@ void add_state_commands(Commands & commands, const SettingsStore & settings, Fn<
         const auto     s = [&](std::string_view key) { return setting_text(*settings, key).value_or(""); };
         return Reply(std::format("mode={} draft_ready={} scope={} motion={} height={} visible={} history_open={} asr={} audio_sr={} hfp={} sfx={} media={} paste_last={} live_preview={} secure={} pause={}", n.mode,
                                  n.draft_ready, s("scope"), s("hud_motion"), s("hud_height"), n.hud_visible, n.window_open, n.asr, n.sample_rate, headphone(n.sample_rate), s("sfx_preset"),
-                                 s("while_dictating_media"), s("paste_last_hotkey"), s("live_preview"), n.secure_input, n.pause));
+                                 s("while_dictating_media"), s("paste_last_hotkey"), n.live_preview, n.secure_input, n.pause));
     });
+    commands.on("get live_preview", [shared] { return Reply((*shared)().live_preview ? "1" : "0"); });
     commands.on("state --json|state json", [&settings, shared, headphone] {
         const AppState n = (*shared)();
         json::Writer   w;
         w.open()("mode", n.mode)("scope", name_of(settings->scope))("motion", name_of(settings->hud_motion))("height_pt", settings->hud_height)("visible", n.hud_visible)("history_open", n.window_open);
         w("asr", n.asr)("model", n.model)("audio_sr", n.sample_rate)("hfp", headphone(n.sample_rate))("secure_input", n.secure_input)("pause_state", n.pause)("cleanup_ready", n.cleanup_ready);
         return Reply(w.close().text());
+    });
+}
+
+// The number of the Activity Monitor.
+static uint64_t memory_footprint() {
+    task_vm_info_data_t    info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    return ::task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS ? info.phys_footprint : 0;
+}
+void add_status_command(Commands & commands, Fn<AppStatus()> status) {
+    commands.on("status", [status = std::move(status)]() -> Reply {
+        const AppStatus  now = status();
+        const AppState & s   = now.state;
+        json::Writer     w;
+        w.open()("running", true)("app_version", kVersion)("pid", int64_t{ ::getpid() })("memory_footprint_bytes", memory_footprint());
+        w("dictation", s.mode == "listening" ? "recording" : s.mode == "processing" ? "transcribing" : "idle").open("meeting")("state", now.meeting);
+        if (!now.meeting_id.empty()) w("id", now.meeting_id)("title", now.meeting_title)("elapsed_seconds", now.meeting_ms / 1000);
+        w.close().open("model")("name", s.model)("state", s.asr).close().open("permissions");
+        for (const auto & [name, access] : now.permissions) w(name, access);
+        return w.close()("shortcuts", s.pause)("window_open", s.window_open).close().text();
     });
 }
 
@@ -162,8 +187,31 @@ void add_dictation_commands(Commands & commands, DictationHooks hooks) {
         const bool active = h->now() != idle;
         return h->cancel(), active ? "ok cancelling" : "ok idle";
     });
-    commands.on("quit", [h]() -> Reply { return h->quit() ? "ok quit" : "ok quitting-after-idle"; });
+    commands.on("paste-last", [h]() -> Reply {
+        if (h->now() != idle) return fail("busy: a dictation is active");
+        return h->paste_last() ? Reply("ok pasting") : fail("there is nothing to paste");
+    });
+    const auto quit = [h]() -> Reply { return h->quit() ? "ok quit" : "ok quitting-after-idle"; };
+    commands.on("quit", quit);
+    commands.on("quit if-idle", [h, quit]() -> Reply { return h->busy() ? fail("busy: a dictation, a meeting, or another recording is active") : quit(); });
     commands.on("mode|level|transcribe", [](std::string) -> Reply { return fail("unsupported in live mode (use --headless-daemon for mode/level/transcribe)"); });
+}
+
+void add_login_command(Commands & commands, Fn<bool()> starts_at_login, Fn<Result<>(bool on)> set) {
+    struct Login {
+        Fn<bool()>             now;
+        Fn<Result<>(bool on)> set;
+    };
+    commands.on("launch-at-login", [login = std::make_shared<const Login>(std::move(starts_at_login), std::move(set))](std::string word) -> Task<Reply> {
+        const bool on = word == "on";
+        if (!word.empty() && !on && word != "off") co_return fail("usage: launch-at-login [on|off]");
+        const auto l = login;
+        co_await background();
+        const auto done = word.empty() ? Result<>() : l->set(on);
+        const bool now  = l->now();
+        co_await main_thread();
+        co_return done ? Reply(std::format("launch-at-login={}", now ? "on" : "off")) : std::unexpected(done.error());
+    });
 }
 
 }  // namespace cex

@@ -98,10 +98,11 @@ void PastePicker::act(PasteCard::Action a, const PickItem & item) {
     }
 }
 
-void PastePicker::paste_latest() {
+bool PastePicker::paste_latest() {
     auto recent = items();
     if (!trim(last_.text).empty() && (recent.empty() || recent.front().at_ms < last_.at_ms)) recent.insert(recent.begin(), last_);
     if (!recent.empty()) start(paste(std::move(recent.front()), front_app()));
+    return !recent.empty();
 }
 // The window of the app gets the keyboard back a moment after the panel is gone.
 Task<> PastePicker::paste_after_close(PickItem item, AppInfo to) {

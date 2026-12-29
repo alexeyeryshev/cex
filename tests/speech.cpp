@@ -10,6 +10,7 @@
 #include "base/text.hpp"
 #include "check.hpp"
 
+#include <cmath>
 #include <mach/mach.h>
 #include <map>
 #include <ranges>
@@ -183,6 +184,23 @@ TEST("silence after the last word changes nothing") {
             for (size_t i = 0; i < ms * 16; ++i) longer.push_back(uniform(-noise, noise));
             CHECK_EQ(dictate(longer).text, text);
         }
+    }
+}
+
+TEST("a quiet microphone loses no words") {
+    // A phrase, a pause to think, and the rest, in a room with some noise.
+    std::vector<float> sound(audio(kClips[0]));
+    sound.resize(sound.size() + ms_to_samples(1200));
+    sound.append_range(audio(kClips[1]));
+    for (float & x : sound) x += uniform(-0.003f, 0.003f);
+    for (const float volume : { 1.f, 0.1f, 0.01f, 0.004f }) {
+        auto pcm = sound;
+        for (float & x : pcm) x *= volume;
+        std::string  live;
+        const auto   whole = offline(pcm), plain = dictate(pcm).text, with_live = dictate(pcm, nullptr, { .speech = {}, .live = [&](const std::string & t) { live = t; } }).text;
+        const double level = 20 * std::log10(level_of(pcm).rms);
+        std::println("    voice at {:.0f} dB: {} words, {:.1f}% other words than in one piece", level, words(plain).size(), 100 * word_errors(whole, plain));
+        CHECK(words(whole).size() > 30 && word_errors(whole, plain) < 0.05 && with_live == plain && word_errors(whole, live) < 0.2);
     }
 }
 

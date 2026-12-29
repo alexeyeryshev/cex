@@ -16,7 +16,7 @@ class MacPasteHost final : public PasteHost {
         if (!layout_) prepare();
         return press_key(layout_->key_for(letter), held);
     }
-    bool         type(char32_t c) override { return type_character(c); }
+    bool         type(std::string_view text) override { return type_text(text); }
     bool         secure_input() override { return IsSecureEventInputEnabled(); }
     AppInfo      front_app() override { return cex::front_app(); }
     bool         activate(const std::string & bundle_id) override { return activate_app(bundle_id); }

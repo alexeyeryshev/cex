@@ -123,6 +123,11 @@ const ModelOffer *          offer_of(std::string_view file) {
     const auto at = std::ranges::find_if(kSpeech, [&](const ModelOffer & o) { return equal_ascii(o.file, file); });
     return at == std::end(kSpeech) ? nullptr : at;
 }
+std::string model_badge(std::string_view file, bool streams) {
+    const ModelOffer *     offer     = offer_of(file);
+    const std::string_view languages = offer ? offer->detail : "";
+    return std::format("{}{}{}", languages, streams && offer ? " · " : "", streams ? "Live" : "");
+}
 
 std::string download_url(const ModelOffer & offer, std::string_view server) {
     constexpr std::string_view kServer = "https://huggingface.co";

@@ -4,6 +4,7 @@
 #include "../meetings/commands.hpp"
 #include "../meetings/control.hpp"
 #include "../net/api.hpp"
+#include "../system/clipboard.hpp"
 
 namespace cex {
 namespace {
@@ -12,6 +13,9 @@ namespace {
 constexpr std::string_view kDictation[] = { "hidden", "listening", "processing", "error" };
 constexpr std::string_view kCapture[]   = { "idle", "picking", "countdown", "capturing" };
 constexpr std::string_view kRecording[] = { "idle", "starting", "recording", "paused", "stopping" };
+constexpr std::string_view kAccess[]    = { "unknown", "denied", "granted" };
+constexpr std::pair<std::string_view, Permission> kPermissions[] = { { "microphone", Permission::microphone }, { "accessibility", Permission::accessibility }, { "input_monitoring", Permission::input_monitoring },
+                                                                     { "screen_recording", Permission::screen_recording }, { "system_audio", Permission::system_audio }, { "calendar", Permission::calendar } };
 template <class E> std::string word_of(std::span<const std::string_view> words, E value) { return std::string(words[std::to_underlying(value)]); }
 
 // The names of the tabs, and other words for them.
@@ -28,9 +32,10 @@ std::optional<Tab> tab_of(std::string_view name) {
 void App::connect_commands() {
     using Phase = Take::Phase;
     add_store_commands(commands_, settings_, history_);
-    add_state_commands(commands_, settings_, [this] {
+    const auto state = [this] {
         const auto    asr   = keeper_.resting() ? Speech::State::ready : speech_.state();
         const Speech *live  = keeper_.live(true);
+        const Model * model = models_.selected();
         return AppState{ .mode          = word_of(kDictation, dictation_.status().phase),
                          .asr           = asr == Speech::State::ready ? "ready" : asr == Speech::State::loading ? "loading" : "unavailable",
                          .pause         = shortcuts_.paused() ? "paused" : "running",
@@ -40,22 +45,38 @@ void App::connect_commands() {
                          .hud_visible   = hud_.visible(),
                          .window_open   = window_.tab() || guide_.is_open(),
                          .secure_input  = keys_out_->secure_input(),
-                         .cleanup_ready = cleanup_.ready() };
+                         .cleanup_ready = cleanup_.ready(),
+                         .live_preview  = settings_->live_preview.value_or(model && model->streams) };
+    };
+    add_state_commands(commands_, settings_, state);
+    add_status_command(commands_, [this, state] {
+        AppStatus s{ .state = state() };
+        if (const Meeting * m = meetings_.current()) s.meeting = name_of(m->status), s.meeting_id = m->id, s.meeting_title = m->shown_title(), s.meeting_ms = m->length_ms(now_ms());
+        for (const auto & [name, p] : kPermissions) s.permissions.emplace_back(name, kAccess[std::to_underlying(permissions_[p])]);
+        return s;
     });
+    add_login_command(commands_, starts_at_login, set_starts_at_login);
     add_dictation_commands(commands_, { .now =
                                             [this] {
                                                 const Phase p = dictation_.take().phase;
                                                 return p == Phase::idle ? DictationHooks::idle : p == Phase::listening ? DictationHooks::recording : DictationHooks::finishing;
                                             },
-                                        .start    = [this] { dictation_.start(true, Clock::now()); },
-                                        .stop     = [this] { dictation_.stop(Clock::now()); },
-                                        .cancel   = [this] { dictation_.cancel(); },
-                                        .quit     = [this] { return on_main([this] { process_.quit(); }), !busy(); },
-                                        .quitting = [this] { return quits_; } });
+                                        .start      = [this] { dictation_.start(true, Clock::now()); },
+                                        .stop       = [this] { dictation_.stop(Clock::now()); },
+                                        .cancel     = [this] { dictation_.cancel(); },
+                                        .quit       = [this] { return on_main([this] { process_.quit(); }), !busy(); },
+                                        .quitting   = [this] { return quits_; },
+                                        .busy       = [this] { return busy() || meetings_.current(); },
+                                        .paste_last = [this] { return picker_.paste_latest(); } });
     add_window_commands();
     add_model_commands();
     add_capture_commands();
     commands_.on("meeting", [this](std::string words) { return meeting_reply(meetings_, settings_, std::move(words)); });
+    commands_.on("meeting copy-last", [this]() -> Task<Reply> {
+        const auto before = clipboard::change_count();
+        co_await calls_.copy_last();
+        co_return clipboard::change_count() != before ? Reply("ok copied") : fail("no meeting has a transcript");
+    });
 }
 
 void App::add_window_commands() {

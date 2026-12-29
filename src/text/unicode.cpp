@@ -27,6 +27,12 @@ bool equal_folded(std::string_view a, std::string_view b) {
         if (fold_case(next_char(a, i)) != fold_case(next_char(b, k))) return false;
     return i == a.size() && k == b.size();
 }
+std::string folded(std::string_view s) {
+    std::string key;
+    key.reserve(s.size());
+    for (size_t i = 0; i < s.size();) append(key, fold_case(next_char(s, i)));
+    return key;
+}
 bool one_of(std::string_view word, std::span<const std::string_view> list) {
     return std::ranges::any_of(list, [&](std::string_view w) { return equal_ascii(w, word); });
 }

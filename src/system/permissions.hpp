@@ -14,6 +14,13 @@ enum class Permission : uint8_t { microphone, accessibility, input_monitoring, s
 enum class Access : uint8_t { unknown, denied, granted };
 Access ask_macos(Permission p);  // For any thread. This takes 2 ms.
 
+// The list of `Permission::accessibility` in the System Settings. macOS 27 changed its name two times.
+struct ControlList {
+    std::string name = "Accessibility";
+    bool        plus = false;  // The user adds the app with "+". Before macOS 27.3, the app is in the list after its question, with a switch.
+    static ControlList of_macos();
+};
+
 class Permissions : NoCopy {
   public:
     // The answer of macOS. A question to macOS takes 2 ms, so the answer `granted` stays until the end of the app, and a

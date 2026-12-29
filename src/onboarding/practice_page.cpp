@@ -186,7 +186,7 @@ void Guide::practice(Pen & p, const Show & s, const Pill & pill) {
         const std::string_view      words  = hint(g, holds, offers_tap);
         const float                 turned = now - g.turned(), up = now - pill.turned;
         const auto                  group  = p.pose({ .alpha = chrome });
-        p.say({ middle, 5.5f }, "With Cex", c.title, c.text, Align::center);
+        p.title({ middle, 5.5f }, "With Cex", Align::center);
         if (flow_.world.engine == World::Engine::loading) p.say({ middle, 44 }, "Getting Cex ready to listen…", type::lead, c.muted, Align::center);
         else p.keys_line({ middle, 58 }, verb(), keys, "and answer the one that's lit.", g.holding() ? smooth(turned / .05f) : 1 - smooth(turned / .12f));
         if (p.button({ kPracticeStage.w - 24 - width("Done", kDone), 7.5f }, "Done", kDone)) return flow_.finish_practice();

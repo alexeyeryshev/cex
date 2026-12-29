@@ -2,6 +2,7 @@
 
 #include "../base/clock.hpp"
 #include "../base/version.hpp"
+#include "../store/times.hpp"
 #include "search.hpp"
 
 #include <algorithm>
@@ -42,70 +43,6 @@ Text needed(const Call & c, std::string_view name) {
     return v && v->string() ? Text(trim(*v->string())) : fail("Missing required argument: {}", name);
 }
 
-struct Scanner {
-    std::string_view rest;
-    bool             ok = true;
-
-    bool eat(std::string_view any) {
-        if (rest.empty() || !any.contains(rest[0])) return false;
-        return rest.remove_prefix(1), true;
-    }
-    int number(size_t digits, uint32_t max) {
-        const auto v = parse_number<uint32_t>(rest.substr(0, digits));
-        ok           = ok && rest.size() >= digits && v && *v <= max;
-        if (!ok) return 0;
-        return rest.remove_prefix(digits), static_cast<int>(*v);
-    }
-};
-
-// "2026-12-28", "2026-12-28T15:04:05Z", or "2026-12-28 15:04+01:00". Without an offset, the time is in UTC.
-std::optional<int64_t> parse_iso_time(std::string_view text, bool end_of_day) {
-    using namespace std::chrono;
-    Scanner   s{ text };
-    const int y = s.number(4, 9999);
-    s.ok        = s.ok && s.eat("-");
-    const int m = s.number(2, 12);
-    s.ok        = s.ok && s.eat("-");
-    const int d = s.number(2, 31);
-    seconds   time{}, offset{};
-    if (s.eat("tT ")) {
-        time += hours{ s.number(2, 23) };
-        s.ok = s.ok && s.eat(":");
-        time += minutes{ s.number(2, 59) };
-        if (s.eat(":")) time += seconds{ s.number(2, 59) };
-        if (s.eat(".")) while (s.eat("0123456789")) {}
-    } else if (end_of_day) {
-        time += days{ 1 };
-    }
-    const int sign = s.rest.starts_with('-') ? -1 : 1;
-    if (s.eat("+-")) {
-        offset += sign * hours{ s.number(2, 23) };
-        (void) s.eat(":");
-        offset += sign * minutes{ s.number(2, 59) };
-    } else {
-        (void) s.eat("zZ");
-    }
-    const year_month_day date{ year{ y }, month{ static_cast<unsigned>(m) }, day{ static_cast<unsigned>(d) } };
-    if (!s.ok || !s.rest.empty() || !date.ok()) return {};
-    const int64_t total = seconds{ sys_days{ date }.time_since_epoch() + time - offset }.count();
-    return total >= 0 ? std::optional(total * 1000) : std::nullopt;
-}
-
-// Also "now", "today", "3d" (before now), and seconds or milliseconds since 1970.
-std::optional<int64_t> parse_time(std::string_view text, int64_t now, bool end_of_day) {
-    constexpr int64_t kDay = 86'400'000;
-    const auto        low  = lower(text);
-    if (low == "now") return now;
-    if (low == "today" || low == "yesterday") return (now / kDay + end_of_day - (low == "yesterday")) * kDay;
-    if (const auto v = parse_number<uint64_t>(text); v && text.size() >= 10) return static_cast<int64_t>(std::min<uint64_t>(text.size() == 10 ? *v * 1000 : *v, kMaxTime));
-    for (const auto & [unit, ms] : { std::pair('m', 60'000), std::pair('h', 3'600'000), std::pair('d', static_cast<int>(kDay)), std::pair('w', static_cast<int>(7 * kDay)) })
-        if (low.ends_with(unit)) {
-            const auto n = parse_number<uint32_t>(trim(std::string_view(low).substr(0, low.size() - 1)));
-            return n && *n <= 1'000'000 ? std::optional(std::max<int64_t>(0, now - int64_t{ *n } * ms)) : std::nullopt;
-        }
-    return parse_iso_time(text, end_of_day);
-}
-
 // The times "since" and "until" of a request.
 struct Period {
     std::optional<int64_t> since, until;
@@ -119,7 +56,7 @@ Result<Period> period(const Call & c) {
         if (!v->string()) return fail("Expected a string for \"{}\".", name);
         const auto text = trim(*v->string());
         if (text.empty()) continue;
-        *time = parse_time(text, c.now, time == &out.until);
+        *time = parse_time(text, c.now, { .end = time == &out.until });  // In UTC, as in Hex.
         if (!*time) return fail("Could not read the time \"{}\".", text);
     }
     if (out.since && out.until && *out.since >= *out.until) return fail("since must be earlier than until");
@@ -129,7 +66,7 @@ Result<Period> period(const Call & c) {
 // A position in a meeting: "1:05", 65, "65s", or "1.5h".
 Result<std::optional<int64_t>> offset(const Call & c, std::string_view name) {
     const auto * v = c.args.find(name);
-    if (!v) return std::nullopt;
+    if (!v || std::holds_alternative<std::nullptr_t>(v->v)) return std::nullopt;
     const auto written = v->boolean() ? std::optional<std::string>(*v->boolean() ? "true" : "false") : argument(c, name);
     if (!written) return fail("Could not read the offset.");
     std::string_view text = *written;
@@ -138,8 +75,8 @@ Result<std::optional<int64_t>> offset(const Call & c, std::string_view name) {
     } else if (!text.empty()) {
         const char   last = lower_ascii(text.back());
         const double unit = last == 'h' ? 3'600'000 : last == 'm' ? 60'000 : 1000;
-        if (std::string_view("smh").contains(last)) text.remove_suffix(1);
-        if (const auto x = parse_double(text); x && is_digit(text[0]) && *x <= 1e9) return static_cast<int64_t>(*x * unit + 1e-6);
+        if (std::string_view("smh").contains(last)) text = trim(text.substr(0, text.size() - 1));
+        if (const auto x = parse_decimal(text); x && is_digit(text[0]) && *x <= 1e9) return static_cast<int64_t>(*x * unit + 1e-6);
     }
     return fail("Could not read the offset \"{}\"; use mm:ss, h:mm:ss, or seconds.", *written);
 }

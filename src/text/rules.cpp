@@ -29,23 +29,6 @@ std::string_view without_end_marks(std::string_view s) {
     return s;
 }
 
-// Changes a phrase between other words. All letters that are not ASCII belong to a word here.
-void replace_phrase(std::string & t, std::string_view phrase, std::string_view with) {
-    const auto  in_name = [](char c) { return is_alnum(c) || c == '_' || static_cast<unsigned char>(c) >= 0x80; };
-    std::string out;
-    size_t      done = 0;
-    for (size_t i = 0; (i = find_ascii(t, phrase, i)) != kNone;) {
-        const size_t end = i + phrase.size();
-        if ((i > 0 && in_name(t[i - 1])) || (end < t.size() && in_name(t[end]))) {
-            ++i;
-            continue;
-        }
-        out.append(t, done, i - done) += with;
-        done = i = end;
-    }
-    if (done > 0) t = out.append(t, done);
-}
-
 }  // namespace
 
 std::vector<Rule> rules_of(std::span<const Replacement> replacements, std::span<const Term> terms) {
@@ -101,8 +84,10 @@ bool is_command(std::string_view t, std::string_view command) { return equal_fol
 bool expand_snippets(std::string & t, std::span<const Snippet> snippets) {
     for (const auto & s : snippets)
         if (!s.trigger.empty() && is_command(t, s.trigger)) return t = s.text, true;
-    for (const auto & s : snippets)
-        if (!s.trigger.empty()) replace_phrase(t, s.trigger, s.text);
+    for (const auto & s : snippets) {
+        const Rule rule{ s.trigger, s.text };  // One after the other: the text of a snippet can contain the trigger of the next one.
+        replace(t, { &rule, 1 });
+    }
     return false;
 }
 

@@ -159,6 +159,10 @@ TEST("a new shortcut") {
     CHECK(e.note() == "Capture area: Tap ⇧ ⌘ 2" && e.text(Slot::area) == "Tap ⇧ ⌘ 2");
     e.clear(Slot::area);
     CHECK(e.note() == "Cleared Capture area shortcut" && !w.settings->capture_area_hotkey);
+    // Two features cannot have the same keys.
+    e.record(Slot::area);
+    w.keys.press(key::v, mod::left_opt | mod::left_shift);
+    CHECK(e.note() == "Already used by Paste last" && !w.settings->capture_area_hotkey);
     e.record(Slot::cancel);
     w.keys.press(96);
     CHECK(w.settings->cancel_hotkey.text() == "custom:tap:F5" && !w.settings->cancel_hotkey.escape);
@@ -170,6 +174,38 @@ TEST("a new shortcut") {
     e.record(Slot::paste_last);
     e.record(Slot::paste_last);
     CHECK(!e.recording() && e.note().empty());
+}
+TEST("extra shortcuts for the dictation") {
+    TestPane::Log    log;
+    TestWindow       w({ { Tab::general, make_pane(log) } });
+    ShortcutEditor & e     = w.editor;
+    const auto       extra = [&] { return *setting_text(*w.settings, "extra_dictation_hotkeys"); };
+    const auto       lines = [&] { return shortcut_lines(*w.settings, "dictate"); };
+    // A modifier alone is right here, and a new one is a hold or a double tap.
+    e.record(extra_slot(0));
+    CHECK_EQ(e.note(), "Press a key shortcut for Extra shortcut 1 (Esc to cancel)");
+    w.keys.hold(mod::left_opt), w.keys.hold(0);
+    CHECK(e.note() == "Already used by Primary shortcut" && extra().empty());
+    e.record(extra_slot(0));
+    w.keys.hold(mod::fn), w.keys.hold(0);
+    e.record(extra_slot(1));
+    w.keys.press(key::end, mod::fn);
+    CHECK(e.note() == "Extra shortcut 2: Hold / 2x End" && extra() == "fn-auto custom:auto:End");
+    // Other keys for a shortcut keep the way to press them.
+    CHECK(w.settings.update([](Settings & s) { s.extra_dictation_hotkeys[1].press = Press::tap; }));
+    e.record(extra_slot(1));
+    w.keys.press(key::home, mod::fn);
+    CHECK(e.text(extra_slot(1)) == "Tap Home" && lines().size() == 4 && lines()[2].title == "Dictate extra 1 (auto)" && lines()[2].keys == "Fn" && lines()[3].title == "Dictate extra 2 (tap)" &&
+          lines()[3].slot == extra_slot(1));
+    // ⌫ removes one. For a new one, it does nothing.
+    e.record(extra_slot(0));
+    w.keys.press(key::backspace);
+    CHECK(e.note() == "Removed Extra shortcut 1" && extra() == "custom:tap:Home");
+    e.record(extra_slot(1));
+    w.keys.press(key::backspace);
+    CHECK(e.note().empty() && extra() == "custom:tap:Home");
+    e.clear(extra_slot(0));
+    CHECK(e.note() == "Removed Extra shortcut 1" && extra().empty() && lines().size() == 2);
 }
 TEST("the window ignores the keys of a recording") {
     TestPane::Log log;
@@ -256,6 +292,24 @@ TEST("a note of the app") {
 
     CHECK(w.stage.press("Based on Hex 4") && opened == "https://github.com/anomalyco/hex");
 }
+TEST("the page has a gold frame in the Holy theme") {
+    // The page starts at { 196, 8 } and ends 8 points before the edge of the window.
+    const auto look = [](Skin skin, bool dark, Point at) {
+        TestPane::Log  log;
+        TestWindow     w({ { Tab::general, make_pane(log) } }, { .dark = dark, .skin = skin });
+        const uint32_t p = w.stage.pixels()[size_t(at.y * 2) * size_t(size::window_w * 2) + size_t(at.x * 2)];
+        return std::array{ int(p & 255), int(p >> 8 & 255), int(p >> 16 & 255) };
+    };
+    const Rect page = page_area({ size::window_w, size::window_h });
+    for (const bool dark : { true, false })
+        for (const Point at : { Point{ page.x + 200, page.y - 0.75f }, { page.right() + 0.75f, page.y + 60 } }) {
+            const auto holy = look(Skin::holy, dark, at), standard = look(Skin::standard, dark, at);
+            CHECK(holy[0] > holy[1] + 15 && holy[1] > holy[2] + 15);
+            CHECK(std::abs(standard[0] - standard[2]) < 8);
+        }
+    const auto stone = look(Skin::holy, true, { std::round(page.center().x), page.y + 0.5f });  // The middle of the hexagon of light.
+    CHECK(stone[0] > 240 && stone[1] > 230 && stone[2] > 180);
+}
 TEST("a closed window") {
     TempFolder     dir;
     SettingsStore  settings{ dir / "settings.json" };
@@ -268,7 +322,7 @@ TEST("a closed window") {
     window.refresh();
     window.close();
     CHECK(!window.tab());
-    Stage stage([view = window.view()](Ui & ui) { view->draw(ui); }, { size::window_w, size::window_h }, make_theme(true, false));
+    Stage stage([view = window.view()](Ui & ui) { view->draw(ui); }, { size::window_w, size::window_h }, make_theme(true));
     CHECK(!stage.find("Copied capture to clipboard"));
 }
 TEST("an event in a sheet draws only the sheet again") {

@@ -8,7 +8,7 @@
 //     });
 //     Subscription keys = shortcuts.add({                                       // A press also closes the picker.
 //         .keys   = [&] { return settings->paste_last_hotkey; },
-//         .tapped = [&] { picker.is_open() ? picker.close() : picker.paste_latest(); },
+//         .tapped = [&] { picker.is_open() ? picker.close() : void(picker.paste_latest()); },
 //         .held   = [&] { picker.toggle(); },
 //     });
 #pragma once
@@ -30,8 +30,8 @@ class PastePicker : NoCopy {
     void               close() { hide(true); }
     bool               toggle() { return is_open() ? close(), true : open(); }
     [[nodiscard]] bool is_open() const { return panel_ != nullptr; }
-    // Pastes the newest dictation, capture, or annotation.
-    void paste_latest();
+    // Pastes the newest dictation, capture, or annotation. False if there is nothing to paste.
+    bool paste_latest();
     // The last dictation. `paste_latest` needs it if the user does not keep a history.
     void remember(std::string text) { last_ = { .at_ms = now_ms(), .text = std::move(text) }; }
 

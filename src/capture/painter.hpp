@@ -38,9 +38,9 @@ class Painter : NoCopy {
     };
     void          ground(ui::Canvas & c, int backdrop, Rect part, Rect to);  // Everything under the marks.
     void          marks(ui::Canvas & c, const State & s, size_t count, int hidden = -1);
-    const Patch & patch(const State & s, size_t index);
+    const Patch & patch(const State & s, size_t index, int hidden);
     [[nodiscard]] Rect visible(const Mark & m) const;  // The whole pixels of the picture under a mark.
-    Patch         make_patch(const State & s, const Mark & m, size_t below);
+    Patch         make_patch(const State & s, const Mark & m, size_t below, int hidden = -1);
 
     ui::Image          picture_, small_;  // `small_` is the ground in the size of the window.
     Rect               small_part_;

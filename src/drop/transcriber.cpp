@@ -2,7 +2,6 @@
 
 #include "../asr/chunks.hpp"
 #include "../audio/file.hpp"
-#include "../audio/pauses.hpp"
 #include "../base/text.hpp"
 
 #include <algorithm>
@@ -29,6 +28,10 @@ Later<Result<Pcm>> read_ahead(std::shared_ptr<AudioReader> audio, size_t window)
     in_background([=] { piece.send(audio->next(window).transform(make_pcm)); });
     return piece;
 }
+
+// No sample is louder than three steps of a 16-bit file, so the piece has no words. Do not use `has_speech` for this: it misses
+// a quiet voice in noise, and the model does not.
+bool is_mute(std::span<const float> pcm) { return std::ranges::all_of(pcm, [](float v) { return std::abs(v) < 1e-4f; }); }
 
 std::string time_left(double ms) {
     const long s = std::lround(ms / 1000);
@@ -175,7 +178,8 @@ Task<Result<std::string>> FileTranscriber::transcribe(std::stop_token stop) {
         window = piece_window(speech_.info());
         if (!last) next = read_ahead(audio, window);
 
-        Result<Transcript> t = cancelled;
+        Result<Transcript> t;
+        if (!is_mute(**piece)) t = cancelled;
         while (!t && t.error() == kCancelled) {  // Again after a pause.
             if (!co_await turn(stop)) co_return cancelled;
             piece_ = {};
@@ -183,7 +187,7 @@ Task<Result<std::string>> FileTranscriber::transcribe(std::stop_token stop) {
             if (stop.stop_requested()) co_return cancelled;
         }
         if (!t) co_return fail("Could not transcribe {}: {}", name, short_line(t.error().message, 60));
-        if (!is_silence_phrase(t->text) || has_speech(**piece)) texts.push_back(std::move(t->text));
+        texts.push_back(std::move(t->text));
         ++file_->done;
         file_->run_ms += t->run_ms;
     }

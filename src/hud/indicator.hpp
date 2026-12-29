@@ -58,7 +58,7 @@ class Indicator {
     Point        center_;
     Rect         body_;  // The pill without the buttons.
     std::string  message_;
-    float        caption_ = 0;  // How much the words or the message show.
+    float        caption_ = 0, saying_ = 0;  // How much the words and the message show.
     bool         shows_words_ = false, message_above_ = true;
 };
 

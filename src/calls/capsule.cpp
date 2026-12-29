@@ -1,21 +1,21 @@
 #include "capsule.hpp"
 
-#include "../base/text.hpp"
-#include "../meetings/format.hpp"
-
 namespace cex {
 namespace {
 
 using namespace std::chrono_literals;
-using hud::kPi, hud::kTurn, hud::smooth;
-using ui::Color, ui::fade, ui::Font, ui::Rect, ui::Size, ui::Theme, ui::Weight;
+using namespace ui::glass;
+using hud::clamp01, hud::smooth;
+using ui::Align, ui::Canvas, ui::Color, ui::fade, ui::gray, ui::Point, ui::Rect, ui::rgb, ui::Size, ui::Weight;
 
-constexpr float kRadius = 10.75f, kPad = 6, kRow = 32, kRowGap = 2, kHeader = 36, kBanner = 44, kPanel = 252, kSavedHeader = 42;
-constexpr float kStay = 15;                             // Seconds.
-constexpr auto  kCopied = 1500ms, kStopTime = 30'000ms;
-constexpr Color kPearl = ui::rgb(0xdbd4c4), kLight = ui::rgb(0xf2f7ff);
-constexpr Font  kTitle{ .size = 13, .weight = Weight::medium }, kPlain{ .size = 13 }, kDetail{ .size = 11 };
-constexpr Font  kLabel{ .size = 12.5f, .weight = Weight::medium }, kTimer{ .size = 12.5f, .digits = true };
+constexpr float kLine = 44, kHeadPad = 15, kSpace = 16, kChip = 30, kEven = 0.35f;  // `kEven`: from this presence on, a part takes clicks.
+constexpr Size  kCard{ 272, 193 };
+constexpr int   kBars = 11;                                  // Of the meter.
+constexpr float kBarStep = 4, kMeter = kBarStep * (kBars - 1) + 2;
+constexpr float kStay = 15, kGrace = 30;                     // Seconds.
+constexpr auto  kCopied = 1500ms, kSteady = 33ms;
+constexpr Color kPaused = rgb(0xffb545), kThem = rgb(0xa9c9ff);
+constexpr std::string_view kPausedText = "Paused", kCopiedText = "Copied";
 
 template <class... F> struct Match : F... {
     using F::operator()...;
@@ -23,162 +23,186 @@ template <class... F> struct Match : F... {
 
 float seconds(Clock::duration d) { return std::chrono::duration<float>(d).count(); }
 auto  whole(Clock::duration d) { return std::chrono::ceil<std::chrono::milliseconds>(d); }
-Rect  line_at(Rect r, float x, float y, float right) { return { r.x + x, r.y + y - 10, r.w - x - right, 20 }; }  // `y` is the middle of the text.
-float timer_width(std::string_view time) { return std::max(38.f, std::ceil(ui::text_width(time, kTimer)) + 2); }
+float even(float v) { return 2 * std::ceil(v / 2 - 0.001f); }  // So the middle of the capsule is on a whole point.
 
-// "Zoom" and "Slack Huddle" become "Zoom call ended" and "Slack call ended".
-std::string ended_title(std::string_view call) {
-    std::string name(trim(call));
-    if (name.empty()) return "Call ended";
-    for (const auto & [from, to] : { std::pair{ "Microsoft Teams", "Teams" }, { "Slack Huddle", "Slack" } })
-        if (starts_ascii(name, from)) name.replace(0, std::string_view(from).size(), to);
-    return name + " call ended";
-}
-
-// A line around the box. It goes away clockwise from the center of the top. `past` is 0 to 1.
-void draw_ring(ui::Canvas & canvas, Rect box, float past, const Theme & t) {
-    constexpr float kWidth = 1.5f, r = 7.25f;
-    canvas.border(box, { t.card_rim, kWidth }, r + kWidth / 2);
-    if (past >= 0.999f) return;
-    const Rect  in = box.inset(kWidth / 2);
-    const float length = 2 * (in.w + in.h - 4 * r) + kTurn * r;
-    ui::Path    path;  // Against the clock, so that the end that moves is the end of the first dash.
-    path.move({ in.center().x, in.y });
-    for (float from = -kPi / 2; const ui::Point corner : { ui::Point{ in.x + r, in.y + r }, { in.x + r, in.bottom() - r }, { in.right() - r, in.bottom() - r }, { in.right() - r, in.y + r } }) {
-        path.arc(corner, r, from, from - kPi / 2, false);
-        from -= kPi / 2;
-    }
-    path.line({ in.center().x, in.y });
-    canvas.stroke(path, t.text2, { .width = kWidth, .dash = { (1 - past) * length, length } });
-}
+// The strength of the first word and of the second word while one becomes the other.
+struct Words {
+    float first, second;
+    explicit Words(float t) : first(clamp01(1 - 2.2f * t)), second(clamp01((t - 0.42f) / 0.58f)) {}
+};
 
 }  // namespace
 
 // --- State -------------------------------------------------------------------------------------------------------
 
 void Capsule::show(Content content) {
-    const auto * before = std::get_if<Offer>(&content_), * after = std::get_if<Offer>(&content);
-    if (!on_ || content.index() != content_.index() || (before && before->title != after->title)) {
-        if (std::exchange(rules_, false) && on_ && after) act_(Action::leave_rules);
-        pinned_ = false;
-        armed_  = !inside_;  // A new content under the pointer does not open.
-        copied_ = {};
-        stay_   = kStay;
-        last_   = now_();
-        if (!on_ || !std::holds_alternative<Recording>(content_)) wave_ = {};
+    const auto title = [](const Content & c) { return std::holds_alternative<Offer>(c) ? std::get<Offer>(c).title : std::string(); };
+    if (!faces_.empty() && !body_.leaves() && faces_.back().content.index() == content.index() && title(faces_.back().content) == title(content)) {
+        faces_.back().content = std::move(content);
+        return;
     }
-    on_      = true;
-    content_ = std::move(content);
+    // The name of the meeting arrives, so the question comes back.
+    if (now<Offer>() && !body_.leaves() && faces_.back().rules && std::holds_alternative<Offer>(content)) act_(Action::leave_rules);
+    const bool goes_on = now<Ended>() && !body_.leaves();
+    turn(std::move(content), false);
+    pinned_ = false;
+    armed_  = !inside_;  // A new content under the pointer does not open.
+    copied_ = {};
+    stay_   = kStay;
+    last_   = now_();
+    if (const auto * r = now<Recording>()) {
+        you_ = call_ = {};
+        if (!r->paused && !still && !goes_on) light_.launch(), breath_ = 1;
+    }
+    if (now<Saved>()) light_.sent();
 }
 
-bool Capsule::hear(float level) {
-    level_ = level;
-    const auto * r = std::get_if<Recording>(&content_);
-    return r && !r->paused && !waves_ && level >= DotWave::kSilence;
+void Capsule::turn(Content content, bool rules) {
+    const bool comes = faces_.empty();
+    faces_.push_back({ .content = std::move(content), .id = ++last_id_, .rules = rules });
+    if (comes) body_.enter(size()), card_ = {}, light_ = {}, breath_ = 0;
+    else body_.come_back();
+}
+
+void Capsule::hide() {
+    if (faces_.empty()) return;
+    body_.leave();
+    dragging_ = inside_ = pinned_ = false;
+}
+
+bool Capsule::live() const {
+    const auto * r = now<Recording>();
+    return !body_.leaves() && (r ? !r->paused : now<Ended>() != nullptr);
+}
+bool Capsule::hear(float you, float call) {
+    if (!live()) return false;
+    const bool a = you_.feed(you), b = call_.feed(call);
+    return (a || b) && !speaks_;
 }
 
 void Capsule::press(Action a) {
-    if (a == Action::read_rules || a == Action::leave_rules) rules_ = a == Action::read_rules;
+    if (a == Action::read_rules || a == Action::leave_rules) turn(faces_.back().content, a == Action::read_rules);
     if (!act_(a) || (a != Action::copy_text && a != Action::copy_prompt)) return;
     copied_[a == Action::copy_text] = now_() + kCopied;
     stay_ = std::max(stay_, seconds(kCopied));
 }
 
-float Capsule::Button::width(bool small) const {
-    return style == Style::more ? 34 : style == Style::close ? kRow : std::ceil(ui::text_width(label, kLabel)) + (small ? 22 : 24);
+std::string Capsule::time_of(const Recording & r) const { return duration_label(std::chrono::duration_cast<std::chrono::milliseconds>(now_() - r.since).count()); }
+
+// --- The layout --------------------------------------------------------------------------------------------------
+
+float Capsule::Button::width() const {
+    if (round()) return kChip;
+    return fill == Fill::chip ? ui::glass::width(label) + 26 : ui::glass::width(label, kStrong) + (symbol.empty() ? 28 : 48);
+}
+float Capsule::Line::title_width() const { return std::min(ui::glass::width(title, large), most); }
+float Capsule::Line::detail_width() const { return detail.empty() ? 0 : 7 + std::min(ui::glass::width(widest.empty() ? detail : widest, small), 120.f); }
+float Capsule::Line::width() const {
+    float w = start + title_width() + detail_width();
+    if (buttons.empty()) return even(w + start);
+    for (const Button & b : buttons) w += b.width() + b.gap;
+    return even(w - buttons.back().gap + kSpace + (buttons[0].round() ? 7 : 6));
 }
 
-Capsule::Banner Capsule::banner(bool rules) const {
+Capsule::Line Capsule::line_of(const Face & f) const {
+    static constexpr Button kClose{ "Dismiss", Action::dismiss, Fill::quiet, "xmark", 11.5f, 5 }, kRecord{ "Record", Action::record, Fill::primary };
     return std::visit(Match{
         [&](const Offer & o) {
-            Banner b{ .text = 42, .title = o.title, .small = true };
-            if (!rules) {
-                b.buttons = { { "Record", Action::record, Style::submit }, { "Not now", Action::dismiss }, { "More", Action::read_rules, Style::more } };
-            } else {
-                b.title = o.app, b.detail = "Change anytime in Settings";
-                if (o.always) b.buttons.push_back({ "Always record", Action::always, Style::contrast });
-                b.buttons.push_back({ "Don't offer", Action::never });
-                b.buttons.push_back({ "Cancel", Action::leave_rules });
+            if (!f.rules) {
+                Line b{ .most = 240, .title = o.title, .buttons = { kClose, kRecord } };
+                if (!o.app.empty()) b.buttons.push_back({ "More", Action::read_rules, Fill::chip, "ellipsis", 13 });
+                return b;
             }
-            const float text = std::ceil(std::max(ui::text_width(b.title, kTitle), ui::text_width(b.detail, kDetail)));
-            b.width = b.text + std::clamp(text + 2, rules ? 60.f : 28.f, 280.f) + 16;
-            for (const Button & x : b.buttons) b.width += x.width(true) + 8;
+            Line b{ .start = 42, .title = o.app };
+            if (o.always) b.buttons.push_back({ "Always record", Action::always, Fill::primary });
+            b.buttons.push_back({ "Don’t offer", Action::never, Fill::chip });
             return b;
         },
         [&](const Ended & e) {
-            const Button keep{ "Keep recording", Action::keep }, now{ "Stop now", Action::stop, Style::contrast }, end{ "Stop & transcribe", Action::stop, Style::contrast };
-            const float  width = std::max(452.f, 222 + keep.width(false) + std::max(now.width(false), end.width(false)));
-            if (!e.stop_at) return Banner{ .width = width, .text = 47, .title = ended_title(e.call), .detail = "Cex is still recording.", .buttons = { end, keep } };
-            const int left = std::max(int(std::ceil(seconds(*e.stop_at - now_()))), 1);
-            return Banner{ .width = width, .text = 50, .title = ended_title(e.call), .detail = std::format("Recording stops in {} s", left), .buttons = { now, keep } };
+            const std::string left = e.stop_at ? std::format("Stops in {} s", std::max(int(std::ceil(seconds(*e.stop_at - now_()))), 1)) : "Still recording";
+            return Line{ .start = 42, .title = "Call ended", .detail = left, .widest = e.stop_at ? "Stops in 00 s" : left,
+                        .buttons = { { "Stop now", Action::stop, Fill::crimson }, { "Keep recording", Action::keep, Fill::chip } } };
         },
         [](const Reminder & r) {
-            Banner b{ .width = 512, .text = 34, .title = r.title, .detail = r.start, .buttons = { { "Dismiss", Action::dismiss, Style::close }, { "Record", Action::record, Style::contrast } } };
-            if (r.link) b.buttons.push_back({ "Join", Action::join });
+            Line b{ .title = r.title, .detail = r.start, .buttons = { kClose, kRecord } };
+            if (r.link) b.buttons.push_back({ "Join", Action::join, Fill::chip });
             return b;
         },
-        [](const auto &) { return Banner{}; },
-    }, content_);
+        [](const Saving &) { return Line{ .start = 24, .title = "Saving transcript…", .large = kLead }; },
+        [](const Saved & s) {
+            return Line{ .start = 41, .title = s.title.empty() ? "Meeting" : s.title, .detail = duration_label(s.length_ms),
+                        .buttons = { { "Dismiss", Action::dismiss, Fill::quiet, "xmark", 10, 5 }, { "Open in Cex", Action::open, Fill::chip, "arrow.up.forward" },
+                                     { "Copy transcript", Action::copy_text, Fill::chip, "doc.on.doc" }, { "Copy prompt", Action::copy_prompt, Fill::primary, "terminal", 12.5f } },
+                        .small = kClock };
+        },
+        [](const Recording &) { return Line{}; },
+    }, f.content);
 }
 
+float Capsule::head_width(const Recording & r) const {
+    const float clock = width(time_of(r), kClock);
+    return clock + (r.paused ? 9 + width(kPausedText) : 10 + kMeter + (r.muted ? 20 : r.warning.empty() ? 0 : 9 + width(r.warning)));
+}
 Size Capsule::size() const {
-    if (std::holds_alternative<Saved>(content_)) return { kPanel, 122 };
-    if (open()) return { kPanel, kHeader + 6 * kRow + 5 * kRowGap + kPad };
-    if (const auto * r = std::get_if<Recording>(&content_)) return { std::min(12 + 78 + 6 + timer_width(time_of(*r)) + 16, kPanel), kHeader };
-    return { banner(rules_).width, kBanner };
+    if (faces_.empty()) return {};
+    if (const auto * r = now<Recording>()) return open() ? kCard : Size{ even(2 * kHeadPad + head_width(*r)), kPill };
+    return { line_of(faces_.back()).width(), kLine };
 }
-std::string Capsule::time_of(const Recording & r) const { return meeting_time(std::chrono::duration_cast<std::chrono::milliseconds>(now_() - r.since).count()); }
-
 Rect Capsule::place(ui::Ui & ui, Size s) const {
     const Rect in{ kRoom.left, kRoom.top, ui.size().w - kRoom.left - kRoom.right, ui.size().h - kRoom.top - kRoom.bottom };
     return { right() ? in.right() - s.w : in.x, bottom() ? in.bottom() - s.h : in.y, s.w, s.h };
 }
-Rect Capsule::plate(const Rect & pill, const Recording & r) const {
-    Rect p{ pill.x + 12, (bottom() ? pill.bottom() - kHeader : pill.y) + (kHeader - DotWave::kHeight) / 2, std::max(pill.w - 34 - timer_width(time_of(r)), 40.f), DotWave::kHeight };
-    if (r.paused) p.cut_left(19.5f);  // For the two bars.
-    return p;
+
+// --- The time ----------------------------------------------------------------------------------------------------
+
+bool Capsule::Presence::step(bool on, bool fades, float dt) {
+    if (!on) wait = kWait;
+    else if (!fades && wait > 0) return wait -= dt, true;
+    return Glide::step(on, fades ? hud::kFade : on ? hud::kCome : hud::kGo, dt, 0.003f);
 }
 
 // Moves everything to the next frame.
 void Capsule::step(ui::Ui & ui) {
-    const Time  time = now_();
-    const float dt = std::clamp(static_cast<float>(ui.time() - std::exchange(drawn_, ui.time())), 0.f, 1 / 30.f), waited = seconds(time - std::exchange(last_, time));
-    // The pointer is also inside while the pill still grows to it.
-    const bool was_inside = inside_;
-    if (!dragging_) inside_ = on_ && ui.hovers(place(ui, size_now()).unite(place(ui, size())));
-    if (!inside_) armed_ = true;
+    const Time  time   = now_();
+    const float waited = seconds(time - std::exchange(last_, time));
+    const bool  leaves = body_.leaves();
+    dt_         = frames_.step(ui.time(), moves_);
+    body_.still = still;
+    moving_     = body_.step(size(), dt_);
+    moving_ |= card_.step(open() && !leaves, still, dt_);
+    for (Face & f : faces_) moving_ |= f.presence.step(f.id == last_id_ && !leaves, still, dt_);
+    std::erase_if(faces_, [this](const Face & f) { return body_.gone() || (f.id != last_id_ && f.presence.value <= 0); });
+    if (faces_.empty()) return rim_.free();
 
-    const Size to = size();
-    if (presence_.value == 0 || still) w_ = { to.w }, h_ = { to.h };
-    if (presence_.value == 0) page_ = { rules_ ? 1.f : 0.f };
-    const float body = kTurn / (to.w * to.h >= w_.value * h_.value ? 0.28f : 0.24f);
-    moving_ = false;
-    for (const bool moves : { presence_.step(on_, kTurn / (still ? 0.18f : on_ ? 0.20f : 0.16f), dt), w_.step(to.w, body / 0.82f, dt), h_.step(to.h, body, dt),
-                              rows_.step(open(), kTurn / (still ? 0.18f : open() ? 0.20f : 0.16f), dt), page_.step(rules_, kTurn / (still ? 0.24f : 0.30f), dt) })
-        moving_ |= moves;
+    const float px = ui.canvas().scale(), rise = std::round(body_.rise.value * px) / px;
+    const auto  sharp = [px](float v) { return std::round(v * px) / px; };
+    pill_ = place(ui, { sharp(body_.size().w), sharp(body_.size().h) }).moved(0, bottom() ? -rise : rise);
     if (moving_) ui.frame_after(0ms);
     for (const Time t : copied_)
         if (t > time) ui.frame_after(whole(t - time));
 
-    if (const auto * r = std::get_if<Recording>(&content_)) {
-        const Rect pill = place(ui, size_now()), wave = plate(pill, *r);
-        const auto past = time - r->since;
-        const auto second = std::chrono::floor<std::chrono::seconds>(past).count();
-        const bool next = std::exchange(second_, second) != second;
-        waves_ = wave_.step(r->paused ? 0 : level_, dt, wave.w);
-        if (waves_) {
-            const auto a = ui.area(next ? Rect{ pill.x, wave.y, pill.w, wave.h } : wave);
-            ui.frame_after(next ? 0ms : wave_.loud() ? 16ms : 33ms);
-        } else {
-            ui.frame_after(whole(1s - past % 1s));
-        }
-    } else if (const auto * e = std::get_if<Ended>(&content_); e && e->stop_at) {
-        ui.frame_after(66ms);  // The ring moves less than a pixel in this time.
-    } else if (std::holds_alternative<Saved>(content_) && on_) {
-        if (!was_inside) stay_ -= waited;
-        if (stay_ > 0 && !inside_) ui.frame_after(66ms);
+    const auto * r     = now<Recording>();
+    const auto * ended = now<Ended>();
+    const bool   shows = live(), saves = !leaves && now<Saving>();
+    if (!shows || (r && r->muted)) you_.feed(0);
+    if (!shows) call_.feed(0);
+    const bool  you = you_.step(dt_), call = call_.step(dt_);
+    const float level = shows ? std::max(r && r->muted ? 0 : you_.level(), 0.86f * call_.level()) : 0;
+    speaks_           = shows && (you || call);
+    breath_           = !shows || still ? 0 : hud::chase(breath_, level > 0.005f, 0.10f, 2.2f, dt_);
+    if (level <= 0.005f && breath_ < 0.01f) breath_ = 0;  // Now nothing moves until somebody speaks.
+
+    using enum hud::IslandLight::Color;
+    const auto color = !leaves && r && r->paused ? amber : shows || saves ? red : clear;
+    const auto wait  = light_.step({ .color = color, .level = level, .breath = breath_, .runs = saves, .still = still, .calm = true }, dt_);
+    const auto area  = ui.area(pill_);
+    if (speaks_ || breath_ > 0 || (ended && ended->stop_at)) ui.frame_after(kSteady);
+    if (wait && rim_.ready()) ui.frame_after(std::max(*wait, 16ms));
+    if (r) ui.frame_after(whole(1s - (time - r->since) % 1s));
+    if (now<Saved>() && !leaves) {
+        if (!inside_) stay_ -= waited, ui.frame_after(kSteady);
         if (stay_ <= 0) on_main([this, alive = alive_.weak()] {
-            if (!alive.expired() && stay_ <= 0 && std::holds_alternative<Saved>(content_)) act_(Action::dismiss);
+            if (!alive.expired() && stay_ <= 0 && now<Saved>()) act_(Action::dismiss);
         });
     }
 }
@@ -186,216 +210,216 @@ void Capsule::step(ui::Ui & ui) {
 // --- The view ----------------------------------------------------------------------------------------------------
 
 void Capsule::draw(ui::Ui & ui) {
-    if (!ui.handling() && !ui.drawing()) step(ui);
-    if (gone()) return;
-    const bool  dark = std::holds_alternative<Recording>(content_) || std::holds_alternative<Saved>(content_) || ui.theme().dark;
-    const Theme t = ui::make_theme(dark, false);
-    const Frame f{ ui, t, dark ? ui::tint(ui::rgb(0x111114), t.card, 0.58f) : t.page, place(ui, size_now()), place(ui, size()) };
-    const Rect  pill = f.pill, inner = pill.inset(1);
-    auto &      canvas = ui.canvas();
+    const bool layout = !ui.handling() && !ui.drawing();
+    if (!faces_.empty() && layout) step(ui);
+    if (faces_.empty()) return;
+    std::optional<Canvas::Scope> faded;
+    if (!fade && alpha() < 1) faded.emplace(ui.canvas().alpha(alpha()));
+    else if (fade && layout) fade(alpha());
 
-    std::optional<ui::Canvas::Scope> grow, appear;
-    if (presence_.value < 1) {
-        const float k = still ? 1 : std::lerp(0.96f, 1.f, presence_.value);
-        grow.emplace(canvas.transform({ right() ? pill.right() : pill.x, bottom() ? pill.bottom() : pill.y }, k, k));
-        appear.emplace(canvas.alpha(presence_.value));
-    }
-    // The shadow is expensive, and the wave does not touch it.
-    const auto [w, h] = ui.size();
-    if (canvas.shows({ 0, 0, w, pill.y }) || canvas.shows({ 0, pill.bottom(), w, h }) || canvas.shows({ 0, 0, pill.x, h }) || canvas.shows({ pill.right(), 0, w, h })) {
-        const float lift = smooth(44, 80, pill.h);
-        const Rect  under = pill.inset(0.5f);  // The pill hides the edges of these boxes.
-        canvas.box(under, f.body, {}, kRadius, dark ? ui::Shadow{ .color = ui::gray(0, 0.14f + 0.10f * lift), .blur = 7 + 11 * lift, .dy = 2.4f + 3.6f * lift }
-                                                    : ui::Shadow{ .color = ui::gray(0, 0.10f + 0.05f * lift), .blur = 8 + 8 * lift, .dy = 2.5f + 2.5f * lift });
-        canvas.box(under, f.body, {}, kRadius, { .color = ui::gray(0, dark ? 0.30f : 0.10f), .blur = 2.5f, .dy = 1 });
-        if (dark) canvas.border(pill.inset(-0.5f), { ui::gray(0, 0.46f), 0.5f }, kRadius + 0.5f);  // For a bright screen.
-    }
-    if (dark) canvas.fill(pill, ui::Gradient{ ui::tint(f.body, kLight, 0.16f), ui::tint(f.body, kLight, 0.025f) }, kRadius);
-    canvas.fill(dark ? pill.inset(0.75f) : pill, f.body, dark ? kRadius - 0.75f : kRadius);
-
-    over_button_ = false;
-    ui.clip(inner, [&] {
-        std::visit([&](const auto & content) { draw(f, content); }, content_);
-        // The edges that move are soft, so they do not cut the text.
-        const float x = std::min({ std::abs(w_.velocity) * 0.035f, 24.f, inner.w / 2 }), y = std::min({ std::abs(h_.velocity) * 0.035f, 24.f, inner.h / 2 });
-        if (x > 0.25f) canvas.fill({ right() ? inner.x : inner.right() - x, inner.y, x, inner.h }, ui::Gradient{ fade(f.body, right()), fade(f.body, !right()), true });
-        if (y > 0.25f) canvas.fill({ inner.x, bottom() ? inner.y : inner.bottom() - y, inner.w, y }, ui::Gradient{ fade(f.body, bottom()), fade(f.body, !bottom()) });
-    }, kRadius - 1);
-    if (!dark) canvas.border(pill, { t.sheet_rim, 0.75f }, kRadius);
-
-    if (on_ && !over_button_) {
-        const ui::Touch touch = ui.touch(pill, { .cursor = dragging_ ? ui::Cursor::grabbing : ui::Cursor::grab });
-        if (touch.dragging && ui.handling()) {
-            dragging_ = true;
-            if (drag) drag(touch.at - touch.start);
-        }
-        if (touch.dropped) {
-            dragging_ = false;
-            if (drop) drop();
-        } else if (touch.clicked && std::holds_alternative<Recording>(content_)) {
-            const bool was = open();
-            pinned_ = !was, armed_ = !was;
-            ui.redraw();
-        }
-    }
+    const float round = body_.radius(), k = body_.scale.value;
+    ui.glass(pill_, hud::island_glass(round), [&] {
+        Canvas & c = ui.canvas();
+        rim_.draw(c, pill_, round, light_.glow());
+        const auto in    = c.clip(pill_, round);
+        const auto sized = c.transform({ pill_.x, pill_.y }, k, k);
+        for (const Face & f : faces_) draw_face(ui, f);
+        if (!body_.leaves()) ui.overlay(pill_, [&] { draw_grip(ui); });
+    });
+    if (layout) moves_ = ui.next_frame() && *ui.next_frame() <= 66ms, dt_ = 0;
     // An action can change the content, so it runs after the view.
     if (const auto a = std::exchange(pressed_, {})) press(*a);
 }
 
-ui::Touch Capsule::touch(ui::Ui & ui, Rect r, std::string_view label, Action action) {
-    if (!on_) return {};
-    const auto      s = ui.scope(static_cast<uint64_t>(action));
-    const ui::Touch t = ui.touch(r, { .label = label, .cursor = ui::Cursor::hand });
-    over_button_ |= t.hover || t.press || t.dragging;
-    if (t.clicked && !t.dropped) pressed_ = action;  // A swipe over a button is not a click.
-    return t;
+// The user pulls the capsule with each part that has no control. A click keeps the card open, or it closes the card.
+void Capsule::draw_grip(ui::Ui & ui) {
+    const ui::Touch t = ui.touch(pill_, { .cursor = dragging_ ? ui::Cursor::grabbing : ui::Cursor::grab });
+    // The pointer is also inside while the glass still grows to it.
+    if (const bool inside = dragging_ ? inside_ : ui.hovers(pill_) || ui.hovers(place(ui, size())); std::exchange(inside_, inside) != inside) {
+        if (!inside) armed_ = true;
+        ui.handling() ? ui.redraw() : ui.frame_after(0ms);
+    }
+    if (t.dragging && ui.handling()) {
+        dragging_ = true;
+        if (drag) drag(t.at - t.start);
+    }
+    if (t.dropped) {
+        dragging_ = false;
+        if (drop) drop();
+    } else if (t.clicked && now<Recording>()) {
+        const bool was = open();
+        pinned_ = !was, armed_ = !was;
+        ui.redraw();
+    }
 }
 
-void Capsule::button(const Frame & f, Rect r, const Button & b, bool small) {
-    const Theme &   t      = f.theme;
-    const ui::Touch at     = touch(f.ui, r, b.label, b.action);
-    ui::Canvas &    canvas = f.ui.canvas();
-    const auto      pick   = [&](auto rest, auto hover, auto press) { return at.press ? press : at.hover ? hover : rest; };
-    if (b.style == Style::close) {
-        if (at.hover || at.press) canvas.fill(r, t.dark ? t.thumb : at.press ? t.button_press : t.row_hover, 8);
-        return draw_glyph(canvas, r.centered({ 15, 15 }), Glyph::close, t.text2);
+void Capsule::draw_face(ui::Ui & ui, const Face & f) {
+    const bool  is_now = f.id == last_id_ && !body_.leaves();
+    const float q = clamp01(f.presence.value), card = clamp01(card_.value);
+    const auto  own = ui.scope(f.id);
+    Canvas &    c   = ui.canvas();
+    if (q <= 0) return;
+    if (const auto * r = std::get_if<Recording>(&f.content)) {
+        hud::dissolve(c, pill_, pill_.center(), q, { .small = 1, .blur = 0, .still = still }, [&] { draw_head(ui, *r); });
+        const Rect at{ right() ? pill_.right() - kCard.w : pill_.x, pill_.y, kCard.w, kCard.h };
+        if (card > 0) hud::dissolve(c, at, at.center(), std::min(card, q), { .small = 1, .blur = 0, .still = still }, [&] { draw_card(ui, *r, at, is_now && card >= kEven); });
+        return;
     }
-    ui::Gradient fill;
-    Color        rim = t.sheet_rim, ink = t.text;
-    if (b.style == Style::submit && t.dark) {
-        fill = { pick(t.knob, t.knob_off, ui::tint(t.knob_off, t.text2, 0.25f)), ui::tint(t.knob_off, t.text2, pick(0.22f, 0.34f, 0.48f)) };
-        rim = fade(t.knob, 0.72f), ink = t.page;
-    } else if (b.style == Style::submit) {
-        fill = { ui::tint(t.text, t.text2, pick(0.32f, 0.45f, 0.f)), ui::tint(t.text, t.text2, pick(0.10f, 0.10f, 0.f)) };
-        rim = t.text, ink = t.knob;
-    } else if (b.style == Style::contrast) {
-        const float k = t.dark ? pick(0.36f, 0.48f, 0.22f) : pick(0.28f, 0.42f, 0.12f);
-        fill = t.dark ? ui::Gradient{ ui::tint(t.thumb, t.text2, k), ui::tint(t.thumb, t.text2, std::max(k - 0.2f, 0.f)) } : ui::Gradient{ ui::tint(t.text, t.text2, k), t.text };
-        rim = t.dark ? ui::rgb(0xf6f2e8, 0.14f) : t.text, ink = t.knob;
+    const Line  line = line_of(f);
+    const float w    = line.width(), px = c.scale();
+    const Rect  r{ std::round((pill_.center().x - w / 2) * px) / px, pill_.y, w, kLine };
+    hud::content(ui, r, is_now && q >= kEven, [&] {
+        hud::dissolve(c, r, { pill_.center().x, r.center().y }, q, { .fit = body_.fit(w), .blur = 0, .still = still }, [&] { draw_line(ui, f, line, r); });
+    });
+}
+
+// --- The controls ------------------------------------------------------------------------------------------------
+
+Control Capsule::control(ui::Ui & ui, Rect r, std::string_view label, Action action, const ControlOptions & o) {
+    const auto    own = ui.scope(static_cast<uint64_t>(action));
+    const Control k   = ui::glass::control(ui, r, copied(action) ? kCopiedText : label, o);
+    if (k.touch.clicked && !k.touch.dropped) pressed_ = action;  // A swipe over a button is not a click.
+    return k;
+}
+
+void Capsule::button(ui::Ui & ui, Rect r, const Button & b) {
+    const auto    own  = ui.scope(static_cast<uint64_t>(b.action));
+    const Control k    = control(ui, r, b.label, b.action, { .fill = b.fill, .low = b.fill == Fill::quiet });
+    const float   done = swap(ui, copied(b.action)), rest = 1 - done, part = (done - 0.2f) / 0.8f;
+    const Point   p    = k.rect.center();
+    Canvas &      c    = ui.canvas();
+    if (b.round()) {
+        symbol(c, p, b.symbol, b.size, ui::fade(k.ink, rest), b.fill == Fill::quiet ? Weight::semibold : Weight::medium);
+        tick(c, p, 11.5f, part, kTick);
+    } else if (b.symbol.empty()) {
+        c.text(k.rect, b.label, b.fill == Fill::chip ? kBody : kStrong, k.ink, Align::center);
     } else {
-        fill.top = fill.bottom = t.dark ? pick(t.row_hover, t.button_hover, t.thumb) : pick(t.button, t.button_hover, t.button_press);
+        const float w = width(kCopiedText, kStrong), x = p.x - (w + 18) / 2;
+        symbol(c, Point{ r.x + 22, p.y }, b.symbol, b.size, ui::fade(k.ink, 0.9f * rest));
+        c.text({ r.x + 35, r.y, r.w - 35, r.h }, b.label, kStrong, ui::fade(k.ink, rest));
+        tick(c, { x + 6, p.y }, 11.5f, part, rgb(0x15803d));
+        c.text({ x + 18, r.y, w + 1, r.h }, kCopiedText, kStrong, ui::fade(k.ink, done));
     }
-    const float radius = small ? 6 : 8;
-    canvas.fill(r, fill, radius);
-    canvas.border(r, { rim, 0.75f }, radius);
-    if (b.style != Style::more) return canvas.text(r.inset(3, 0), b.label, kLabel, ink, ui::Align::center);
-    for (const float x : { -4.4f, 0.f, 4.4f }) canvas.fill(r.centered({ 2.3f, 2.3f }).moved(x, 0), fade(ink, 0.9f), 1.15f);
 }
 
-void Capsule::draw(const Frame & f, const Banner & b) {
-    const float gap = b.small ? 8 : kPad, height = b.small ? 28 : kRow;
-    float       x = f.full.right() - gap;
-    for (const Button & one : b.buttons) {
-        const float w = one.width(b.small);
-        button(f, Rect{ x - w, f.pill.y, w, kBanner }.centered({ w, height }), one, b.small);
-        x -= w + gap;
+// A switch of the card. While it is on, it is light, and it tells what the next click does.
+void Capsule::tool(ui::Ui & ui, Rect r, const std::array<std::string_view, 2> & labels, const std::array<std::string_view, 2> & symbols, Action action, bool on) {
+    const auto    own = ui.scope(static_cast<uint64_t>(action));
+    const Control k   = control(ui, r, labels[on], action, { .fill = Fill::chip, .on = on });
+    const Words   words(swap(ui, on));
+    for (const bool second : { false, true }) {
+        const float w = width(labels[second]), x = k.rect.center().x - (19 + w) / 2;
+        const Color ink = second ? ui::fade(kNight, 0.95f * words.second) : gray(255, 0.94f * words.first);
+        symbol(ui.canvas(), Point{ x + 6.5f, r.center().y }, symbols[second], 12, ink);
+        ui.canvas().text({ x + 19, r.y, w + 1, r.h }, labels[second], kBody, ink);
     }
-    const Rect line = line_at(f.full, b.text, b.detail.empty() ? kBanner / 2 : 15, f.full.right() - x - gap + (b.small ? 16 : 12));
-    f.ui.canvas().text(line, b.title, kTitle, f.theme.text);
-    f.ui.canvas().text(line.moved(0, 15.5f), b.detail, kDetail, f.theme.text2);
 }
 
-void Capsule::draw(const Frame & f, const Offer & o) {
-    // The first page fades out, and then the page with the rules fades in.
-    const float split = still ? 0.5f : 0.69f, part = page_.value;
-    const bool  rules = part > split;
-    const float alpha = hud::clamp01(1.45f * (rules ? (part - split) / (1 - split) : (split - part) / split));
-    auto &      canvas = f.ui.canvas();
-    if (alpha > 0.01f) {
-        const Banner b = banner(rules);
-        Frame        page = f;
-        page.full.w = b.width;
-        if (right()) page.full.x = f.pill.right() - b.width;
-        const auto a = canvas.alpha(alpha);
-        f.ui.clip({ f.pill.x + 38, f.pill.y, f.pill.w - 38, f.pill.h }, [&] { draw(page, b); });
+void Capsule::row(ui::Ui & ui, Rect r, std::string_view name, std::string_view label, Action action) {
+    const auto    own  = ui.scope(static_cast<uint64_t>(action));
+    const Control k    = control(ui, r, label, action, { .radius = 14 });
+    const float   done = swap(ui, copied(action));
+    const Point   mark{ r.x + 18, r.center().y };
+    const Rect    text{ r.x + 36, r.y, r.w - 52, r.h };
+    symbol(ui.canvas(), mark, name, 12.5f, ui::fade(k.ink, 0.89f * (1 - done)), Weight::regular);
+    ui.canvas().text(text, label, kLead, ui::fade(k.ink, 1 - done));
+    tick(ui.canvas(), mark, 11.5f, (done - 0.2f) / 0.8f, kTick);
+    ui.canvas().text(text, kCopiedText, kLead, gray(255, 0.92f * done));
+}
+
+// --- The contents -----------------------------------------------------------------------------------------------
+
+void Capsule::draw_line(ui::Ui & ui, const Face & f, const Line & line, Rect r) {
+    Canvas &    c   = ui.canvas();
+    const float mid = r.center().y;
+    const auto  chip = [&](float x) { return Rect{ x, mid - kChip / 2, kChip, kChip }; };
+    std::visit(Match{
+        [&](const Offer &) {
+            if (f.rules) button(ui, chip(r.x + 7), { "Back", Action::leave_rules, Fill::quiet, "chevron.left" });
+            else symbol(c, Point{ r.x + 25, mid }, "video.fill", 13.5f, gray(255, 0.86f));
+        },
+        [&](const Reminder &) { symbol(c, Point{ r.x + 25, mid }, "calendar", 14, gray(255, 0.86f)); },
+        [&](const Ended & e) { ring(c, { r.x + 23, mid }, 8, 2, e.stop_at ? seconds(*e.stop_at - now_()) / kGrace : 1, e.stop_at ? 0.94f : 0.45f); },
+        [&](const Saved &) {
+            badge(c, { r.x + 23, mid }, clamp01(f.presence.value), still);
+            ring(c, { r.right() - 22, mid }, 11, 1.25f, stay_ / kStay, 0.50f, 0.12f);
+        },
+        [](const auto &) {},
+    }, f.content);
+
+    Rect text = r, free = r.inset(line.buttons.empty() ? 0 : line.buttons[0].round() ? 7 : 6, 0);
+    for (const Button & b : line.buttons) {
+        const Rect at = free.cut_right(b.width());
+        free.cut_right(b.gap);
+        button(ui, at.inset(0, (r.h - (b.fill == Fill::primary || b.fill == Fill::crimson ? kButton : kChip)) / 2), b);
     }
-    const Rect mark{ f.pill.x + 10, f.pill.y + 10, 24, 24 };
-    if (!o.page && std::exchange(icon_key_, o.key) != o.key) icon_ = ui::Image::app_icon(o.key, int(24 * canvas.scale()));
-    if (!o.page && icon_) canvas.image(mark, icon_);
-    else draw_service(canvas, mark.inset(3), o.key + ' ' + o.app, o.page, f.theme.text2, f.body);
+    text.cut_left(line.start);
+    const float title = line.title_width(), detail = line.detail_width();
+    ui.touch({ text.x, r.y, title + detail, r.h }, { .label = line.title, .value = line.detail, .role = "text", .enabled = false });  // Only for VoiceOver.
+    if (line.buttons.empty()) return c.text(r, line.title, line.large, gray(255, kInk), Align::center);
+    c.text({ text.x, r.y, title + 1, r.h }, line.title, line.large, gray(255, kInk));
+    if (detail > 0) c.text({ text.x + title + 7, r.y, detail - 6, r.h }, line.detail, line.small, gray(255, f.content.index() == Content(Saved()).index() ? 0.62f : 0.70f));
 }
 
-void Capsule::draw(const Frame & f, const Ended & e) {
-    draw(f, banner(false));
-    const Theme & t = f.theme;
-    auto &        canvas = f.ui.canvas();
-    if (e.stop_at) draw_ring(canvas, { f.full.x + kPad, f.full.y + kPad, kRow, kRow }, 1 - hud::clamp01(seconds(*e.stop_at - now_()) / seconds(kStopTime)), t);
-    const Rect  tile = Rect{ f.full.x, f.full.y, kBanner, kBanner }.inset(e.stop_at ? 10 : 9);
-    const Color fill = t.dark ? t.button_hover : t.button_on_card;
-    canvas.box(tile, fill, { t.dark ? t.card_rim : t.sheet_rim, 0.75f }, e.stop_at ? 4 : 6);
-    draw_service(canvas, tile.centered({ 15, 15 }), e.call, false, t.text2, fill);
+// The time, and the voices or "Paused".
+void Capsule::draw_head(ui::Ui & ui, const Recording & r) {
+    Canvas &          c     = ui.canvas();
+    const bool        warns = !r.warning.empty() && !r.paused && !r.muted;
+    const float       mid   = pill_.y + std::min(body_.height.value / 2, kLine / 2), paused = swap(ui, r.paused), muted = swap(ui, r.muted), warned = swap(ui, warns);
+    const Words       words(paused);
+    const std::string time  = time_of(r);
+    const float       clock = width(time, kClock), x = pill_.x + kHeadPad;
+    const auto        line  = [&](float at, float w) { return Rect{ at, mid - 10, w + 1, 20 }; };
+    ui.touch(line(x, head_width(r)), { .label = r.paused ? "Recording paused" : warns ? r.warning : "Recording", .value = time, .role = "text", .enabled = false });
+    c.text(line(x, clock), time, kClock, gray(255, kInk - 0.24f * paused));
+    c.text(line(x + clock + 9, width(kPausedText)), kPausedText, kBody, ui::fade(kPaused, words.second));
+    if (words.first <= 0) return;
+    draw_meter(c, { x + clock + 10, mid }, words.first, muted);
+    symbol(c, Point{ x + clock + 24 + kMeter, mid }, "mic.slash.fill", 11, ui::fade(kPaused, words.first * muted));
+    if (warns) c.text(line(x + clock + 19 + kMeter, width(r.warning)), r.warning, kBody, ui::fade(kPaused, words.first * warned));
 }
 
-void Capsule::draw(const Frame & f, const Reminder &) {
-    draw(f, banner(false));
-    f.ui.canvas().fill({ f.full.x + 16, f.full.center().y - 3, 6, 6 }, f.theme.dark ? ui::tint(f.theme.accent, f.theme.knob, 0.35f) : f.theme.accent, 3);
+// The user is above the line, and the call is below it.
+void Capsule::draw_meter(Canvas & c, Point at, float alpha, float muted) const {
+    const bool rests = still || (!speaks_ && breath_ <= 0);
+    for (int i = 0; i < kBars; ++i) {
+        const float x = at.x + kBarStep * static_cast<float>(i), you = you_.bar(i, kBars, rests) * (1 - muted), call = call_.bar(i, kBars, rests, 0.7f), up = 1.5f + 8 * you;
+        c.fill({ x, at.y - 0.5f - up, 2, up }, gray(255, alpha * (0.34f + 0.56f * clamp01(2.4f * you - 0.2f)) * (1 - 0.62f * muted)), 1);
+        c.fill({ x, at.y + 0.5f, 2, 1.5f + 8 * call }, ui::fade(kThem, alpha * (0.40f + 0.58f * clamp01(2.4f * call - 0.2f))), 1);
+    }
 }
 
-void Capsule::row(const Frame & f, Rect r, const Row & row, float alpha) {
-    if (alpha <= 0.01f) return;
-    const Theme &   t = f.theme;
-    const ui::Touch at = alpha > 0.25f ? touch(f.ui, r, row.label, row.action) : ui::Touch{};
-    auto &          canvas = f.ui.canvas();
-    if (at.hover || at.press || row.filled) canvas.fill(r, fade(at.press || (at.hover && row.filled) ? t.thumb : t.row_hover, alpha), 8);
-    const Color ink = fade(row.done ? t.added : row.warning ? t.warning : row.lead ? t.text : t.text2, alpha);
-    draw_glyph(canvas, r.at_left({ 15, 15 }, 10), row.done ? Glyph::check : row.glyph, ink, row.lead);
-    canvas.text({ r.x + 34, r.y, r.w - 44, r.h }, row.label, row.lead ? kTitle : kPlain, ink);
-}
+void Capsule::draw_card(ui::Ui & ui, const Recording & r, Rect card, bool live) {
+    Canvas &    c    = ui.canvas();
+    const float head = kHeadPad + head_width(r) + 14, most = kCard.w - kSpace - head, title = std::min(width(r.title, kLead), most);
+    const float shown = still ? 1 : smooth(head + 20, head + 64, body_.width.value);
+    if (!r.title.empty() && most > 12) tail(c, { card.right() - kSpace - title, card.y, title, kLine }, r.title, kLead, gray(255, 0.62f * shown));
 
-void Capsule::draw(const Frame & f, const Recording & r) {
-    const Theme & t = f.theme;
-    auto &        canvas = f.ui.canvas();
-    const Rect    wave = plate(f.pill, r), header{ f.pill.x, wave.y, f.pill.w, wave.h };
-    if (r.paused)
-        for (const float x : { 16.f, 20.f }) canvas.fill({ f.pill.x + x, header.center().y - 4, 2.2f, 8 }, t.warning, 0.9f);
-    wave_.draw(canvas, wave, { .line = r.paused ? ui::tint(kPearl, t.warning, 0.55f) : kPearl, .alpha = r.paused ? 0.34f : 0.28f, .from_right = right() });
-    canvas.text({ wave.right(), header.y, header.right() - 16 - wave.right(), header.h }, time_of(r), kTimer, r.paused ? ui::tint(t.text2, t.warning, 0.72f) : t.text2, ui::Align::right);
-
-    if (f.pill.h <= kHeader + 1) return;
-    const bool prompt = copied(Action::copy_prompt), text = copied(Action::copy_text);
-    const std::array rows{
-        Row{ "Stop", Action::stop, Glyph::stop, true },
-        Row{ r.paused ? "Resume" : "Pause", Action::pause, r.paused ? Glyph::play : Glyph::pause, true, false, r.paused },
-        Row{ r.muted ? "Unmute mic" : "Mute mic", Action::mute, r.muted ? Glyph::microphone : Glyph::muted, true, false, r.muted },
-        Row{ prompt ? "Copied agent prompt" : "Copy agent prompt", Action::copy_prompt, Glyph::terminal, false, prompt },
-        Row{ text ? "Copied transcript" : "Copy transcript", Action::copy_text, Glyph::copy, false, text },
-        Row{ "Open in Cex", Action::open, Glyph::open },
+    // The glass uncovers one part after the other.
+    const auto part = [&](float y, float h, float from, float to, const Fn<void(Rect)> & body) {
+        const float alpha = smooth(from, to, still ? kCard.h : body_.height.value);
+        const Rect  at{ card.x, card.y + y, card.w, h };
+        if (alpha > 0) hud::content(ui, at, live && alpha >= kEven, [&] { c.soften(at, 0, alpha, [&] { body(at); }); });
     };
-    constexpr float kStep = kRow + kRowGap, kAll = rows.size() * kStep - kRowGap;
-    Rect            at{ (right() ? f.pill.right() - kPanel : f.pill.x) + kPad, bottom() ? f.pill.bottom() - kHeader - kAll : f.pill.y + kHeader, kPanel - 2 * kPad, kRow };
-    for (int i = 0; const Row & one : rows) {
-        // A row appears when the edge of the pill is behind it.
-        const float near = kHeader + kStep * float(bottom() ? int(rows.size()) - 1 - i : i);
-        const float alpha = still ? 1 : smooth(kPanel - 32, kPanel, f.pill.w) * smooth(near, near + kRow, f.pill.h);
-        row(f, at, one, alpha * hud::clamp01(rows_.value));
-        at.y += kStep, ++i;
-    }
-}
-
-void Capsule::draw(const Frame & f, const Saved & s) {
-    const Theme & t = f.theme;
-    auto &        canvas = f.ui.canvas();
-    Rect          all = f.full.inset(kPad), header = bottom() ? all.cut_bottom(kSavedHeader) : all.cut_top(kSavedHeader);
-    const Rect    close{ header.right() - 28, header.y, 28, 28 }, link{ header.x, header.y, header.w - 30, header.h };
-
-    const ui::Touch at = touch(f.ui, link, "Open in Cex", Action::open);
-    if (at.hover || at.press) canvas.fill(link, at.press ? t.thumb : t.row_hover, 8);
-    const std::string_view title = s.title.empty() ? "Meeting" : std::string_view(s.title);
-    const Rect             line = line_at(link, 10, 13.5f, 28);
-    canvas.text(line, title, kTitle, t.text);
-    draw_glyph(canvas, { line.x + std::min(std::ceil(ui::text_width(title, kTitle)), line.w) + 5, link.y + 7, 13, 13 }, Glyph::arrow, fade(t.text2, at.hover ? 1 : 0.62f));
-    canvas.text(line_at(link, 10, 30.5f, 10), meeting_time(s.length_ms), { .size = 11, .digits = true }, t.text2);
-
-    const ui::Touch over = touch(f.ui, close, "Dismiss", Action::dismiss);
-    canvas.fill(close, over.hover || over.press ? t.thumb : t.row_hover, 8);
-    draw_glyph(canvas, close.centered({ 15, 15 }), Glyph::close, t.text2);
-    draw_ring(canvas, close, 1 - hud::clamp01(stay_ / kStay), t);
-
-    const bool prompt = copied(Action::copy_prompt), text = copied(Action::copy_text);
-    if (!bottom()) all.cut_top(kRowGap);
-    row(f, all.cut_top(kRow), { prompt ? "Copied" : "Copy agent prompt", Action::copy_prompt, Glyph::terminal, true, prompt, false, true });
-    all.cut_top(kRowGap);
-    row(f, all.cut_top(kRow), { text ? "Copied" : "Copy transcript", Action::copy_text, Glyph::copy, false, text });
+    part(kLine, 32, 44, 76, [&](Rect at) {
+        Rect        line = at.inset(8, 0);
+        const float w    = (line.w - 12) / 3;
+        const auto  next = [&] {
+            const Rect one = line.cut_left(w);
+            line.cut_left(6);
+            return one;
+        };
+        tool(ui, next(), { "Mute", "Unmute" }, { "mic.fill", "mic.slash.fill" }, Action::mute, r.muted);
+        tool(ui, next(), { "Pause", "Resume" }, { "pause.fill", "play.fill" }, Action::pause, r.paused);
+        const Control stop = control(ui, next(), "Stop", Action::stop, { .fill = Fill::crimson });
+        const float   text = width("Stop"), x = stop.rect.center().x - (15 + text) / 2;
+        c.fill({ x, at.center().y - 4.5f, 9, 9 }, gray(255, 0.98f), 2.25f);
+        c.text({ x + 15, at.y, text + 1, at.h }, "Stop", kBody, gray(255, 0.94f));
+    });
+    part(85.5f, 0.5f, 84, 100, [&](Rect at) { c.fill(at.inset(kSpace, 0), gray(255, kHair)); });
+    part(91, 32, 94, 122, [&](Rect at) { row(ui, at.inset(6, 0), "terminal", "Copy agent prompt", Action::copy_prompt); });
+    part(123, 32, 126, 154, [&](Rect at) { row(ui, at.inset(6, 0), "doc.on.doc", "Copy transcript", Action::copy_text); });
+    part(155, 32, 158, 186, [&](Rect at) { row(ui, at.inset(6, 0), "arrow.up.forward.square", "Open in Cex", Action::open); });
 }
 
 }  // namespace cex

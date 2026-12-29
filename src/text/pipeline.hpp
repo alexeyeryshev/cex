@@ -5,8 +5,7 @@
 //     std::string   text   = prepare_transcript(raw);
 //     if (wants_cleanup(...)) text = co_await cleanup.run(...);                     // cleanup.hpp
 //     TextAction    action = finish_transcript(text, settings, mode, target, last, activity, &stop_phrase);
-//     // The history and the next `Continuation` get `action.record`.
-//     // The script of the user changes `action.text`.
+//     // The script of the user changes `action.text`. The history and the next `Continuation` get this text.
 //     insert_clipboard(action.text, settings, clipboard::text);
 #pragma once
 #include "../store/settings.hpp"
@@ -35,7 +34,6 @@ struct TextAction {
     } kind = Kind::paste;
     std::string text;
     bool        send = false;  // Press Return after the paste.
-    std::string record;        // The text before the rules of the mode, for the history and the next `Continuation`.
 };
 
 // The mode for the target: an exact host, a parent domain, an app, or the global mode. The result is `Mode{}` if no mode

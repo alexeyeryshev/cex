@@ -50,7 +50,27 @@ size_t release_after(const std::vector<Intent> & plan, std::string_view text) {
     return plan[0] == Action::left || plan[0] == Action::up ? 2'400 : 2'080;
 }
 
+// Moves `value` to `to`. After `span` samples the distance is about one third.
+void follow(float & value, float to, size_t samples, float span) {
+    const auto n = static_cast<float>(samples);
+    value += (to - value) * n / (span + n);
+}
+
 }  // namespace
+
+void LevelGate::learn(float rms, size_t samples) {
+    constexpr float kLoudestRoom = 0.012f;
+    follow(room_, std::clamp(rms, 0.f, kLoudestRoom), samples, 2'560);
+}
+LevelGate::Flags LevelGate::add(float rms, size_t samples) {
+    if (rms < 1e-6f) return {};  // Digital silence is not a room.
+    Flags f;
+    f.speech = rms > std::max({ 2.4f * room_, 0.007f, voice_ > 0.015f ? 0.2f * voice_ : 0.f });
+    f.quiet  = !f.speech && rms <= std::max(1.55f * room_, 0.0045f);
+    if (f.speech) follow(voice_, rms, samples, rms > voice_ ? 800 : 6'400);
+    else if (f.quiet) learn(rms, samples);
+    return f;
+}
 
 Gate::Edge Gate::push(std::span<const float> samples, Mode mode) {
     const float rms   = level_of(samples).rms;

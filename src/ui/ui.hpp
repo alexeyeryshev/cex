@@ -113,6 +113,7 @@ struct Glass {
     bool                 dark   = true;
     Color                tint   = kClear;  // The color of the material.
     bool                 clear  = false;   // Clear glass for a pill. The default is frosted, for small text.
+    bool                 edge   = true;    // A thin line at the edge. Without it, the view draws the edge of the pane.
     float                enter  = 1;       // A new pane grows from this scale.
     std::optional<Color> flat   = {};      // The fill in a picture of the view. The default is a sheet with a shadow.
 };
@@ -143,6 +144,12 @@ class Host {
     virtual void haptic() {}  // A light tap of the trackpad.
     // Shows a pane until a layout pass does not ask for it. False if the host has no glass, so the view draws a stand-in.
     virtual bool place_glass(Id, Rect, const Glass &) { return false; }
+};
+
+struct TitleOptions {
+    float size  = size::title;
+    bool  quiet = false;  // The title of a section.
+    Align align = Align::left;
 };
 
 class Ui : NoCopy {
@@ -189,7 +196,7 @@ class Ui : NoCopy {
         ~Area() { ui.area_ = before; }
     };
     Area area(Rect r) { return { *this, r }; }
-    // Another theme for a part of the view: `auto t = ui.themed(make_theme(true, false));` makes dark controls on a picture.
+    // Another theme for a part of the view: `auto t = ui.themed(make_theme(true));` makes dark controls on a picture.
     struct [[nodiscard]] Themed : NoCopy {
         Ui &  ui;
         Theme before;
@@ -218,6 +225,11 @@ class Ui : NoCopy {
     [[nodiscard]] bool       editing() const { return focus_ != 0; }  // A text field has the keyboard.
     std::vector<std::string> dropped(Rect r);  // Files that the user dropped here.
     [[nodiscard]] bool       hovers(Rect r) const { return pointer_in(r); }
+
+    // --- Titles ---
+    // In the letters of the theme: gold capitals in Holy, and the font of macOS in the others.
+    void  title(Rect box, std::string_view text, const TitleOptions & o = {});
+    [[nodiscard]] float title_width(std::string_view text) const;  // Of the title of a page, with the space to the control after it.
 
     // Everything in the body is above the rest of the view, so the pointer does not reach controls behind `r`.
     void overlay(Rect r, const Fn<void()> & body);
@@ -287,10 +299,10 @@ class Ui : NoCopy {
     [[nodiscard]] bool                                     event_area_is_all() const { return only_area_; }  // and nothing else.
     [[nodiscard]] bool                                     wants_event() const { return wants_event_; }  // A new field takes the keyboard in the next event pass.
     void set_pointer(Point p) { pointer_ = p; }
-    void set_host(Host * h) { host_ = h; }
-    void drop_focus() { focus_ = 0; }  // The window ended the edit.
 
   private:
+    [[nodiscard]] Font title_font(float size) const;
+
     struct Kept {
         std::shared_ptr<void>  value;
         const std::type_info * type  = nullptr;

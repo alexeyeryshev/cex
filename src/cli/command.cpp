@@ -47,7 +47,7 @@ void finish(const CommandResult & r) {
 }
 
 CommandResult become(std::string_view program, std::span<const std::string_view> words) {
-    std::vector<std::string> copies{ std::format("{}/{}", executable_dir(), program) };
+    std::vector<std::string> copies{ program.starts_with('/') ? std::string(program) : std::format("{}/{}", executable_dir(), program) };
     for (const auto word : words) copies.emplace_back(word);
     std::vector<char *> argv;
     for (std::string & word : copies) argv.push_back(word.data());

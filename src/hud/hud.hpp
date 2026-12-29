@@ -49,6 +49,7 @@ class Hud : NoCopy {
     void hide();
     void buttons(ui::Ui & ui);
     void end_preview();
+    [[nodiscard]] hud::Place               target() const;  // Where the settings want the pill on this screen.
     [[nodiscard]] hud::Mode                mode() const;
     [[nodiscard]] hud::Controls::Recording recording() const;
 
@@ -61,7 +62,6 @@ class Hud : NoCopy {
     float                      preview_left_ = 0;  // Seconds.
     hud::Indicator             pill_;
     hud::Material              material_;
-    HudAnchor                  anchor_ = HudAnchor::automatic;
     hud::Place                 place_;
     hud::FollowedScreen        screen_;
     std::optional<double>      last_frame_;

@@ -170,6 +170,14 @@ TEST("snippets") {
     t = "Write to my email or shrug, not to Xmy email.";
     CHECK(!steps::expand_snippets(t, snippets));
     CHECK_EQ(t, "Write to kit@example.com or ¯\\_(ツ)_/¯, not to Xmy email.");
+
+    const auto expanded = [](std::string text, std::string_view list) { return steps::expand_snippets(text, parse_snippets(list)), text; };
+    CHECK_EQ(expanded("Meet at Café, CAFÉ, or café.", "café=>coffee"), "Meet at coffee, coffee, or coffee.");
+    CHECK_EQ(expanded("Über and über, not darüber.", "über=>over"), "over and over, not darüber.");
+    CHECK_EQ(expanded("É and é and Élan", "é=>e"), "e and e and Élan");
+    CHECK_EQ(expanded("a key", "\u212Aey=>KEY"), "a KEY");  // The Kelvin sign.
+    CHECK_EQ(expanded("Meet at CAFÉ SPOT, then “café spot”", "café spot=>Corner Roasters"), "Meet at Corner Roasters, then “Corner Roasters”");
+    CHECK_EQ(expanded("write one", "one=>two;two=>three"), "write three");
 }
 TEST("personal commands replace the whole text, and never run code") {
     const std::vector<TextCommand> commands = { { "sig", "  Sign Off  ", "Best,\nMe" }, { "dup", "sign off", "Second" },
@@ -471,18 +479,20 @@ TEST("commands and snippets in a dictation") {
     CHECK_EQ(finish("Say new line please", s).text, "Say\nplease");
     CHECK(finish("  ", s).kind == TextAction::Kind::nothing);
 }
-TEST("the rules of a mode do not change the history") {
+TEST("the history gets the text of the mode") {
     Settings s;
     s.personal_commands = { { "c", "yo", "hello there" } };
     s.dictation_modes   = { { .name = "Chat", .apps = { "com.example.chat" }, .style = Style::casual, .send = true, .replacements = { { "foo", "bar" } } } };
     const TextTarget chat{ .bundle_id = "com.example.chat" };
     auto             a = finish("Foo.", s, chat);
-    CHECK(a.text == "bar" && a.record == "Foo." && a.send);
+    CHECK(a.text == "bar" && a.send);
     a = finish("Foo.", s, { .bundle_id = "other" });
     CHECK(a.text == "Foo." && !a.send);
     s.app_modes_enabled = false;
     CHECK_EQ(finish("Foo.", s, chat).text, "Foo.");
     CHECK_EQ(finish("yo", s, chat).text, "hello there");
+    s.personal_commands[0].text = "";  // A command can also remove the text. Then the app pastes nothing and stores nothing.
+    CHECK(finish("yo", s, chat).kind == TextAction::Kind::nothing);
     s.commands_enabled = false;
     CHECK_EQ(finish("yo", s, chat).text, "Yo");
 }
@@ -533,7 +543,7 @@ TEST("a pipeline step never damages UTF-8") {
         std::string text;
         for (auto n = rng()() % 14; n > 0; --n) text += parts[rng()() % std::size(parts)];
         const auto action = finish(prepare_transcript(text), s, { .before_caret = std::string(parts[rng()() % 17]), .screen_words = { "DotScope", "中文é" } });
-        CHECK(valid_utf8(action.text) && valid_utf8(action.record));
+        CHECK(valid_utf8(action.text));
     }
 }
 TEST("a noise has no words") {
@@ -560,6 +570,24 @@ TEST("terms and their sounds") {
     Settings s;
     s.vocabulary = { { "Acme", { "Apple" } }, { "Apple", {} }, { "OpenCode", { "open code" } } };
     CHECK_EQ(plain_transcript("APPLE and open code by acme", s), "Apple and OpenCode by Acme");
+}
+TEST("the rules of the terms") {
+    // The first rule for a phrase wins, and case does not matter in any script.
+    const std::vector<Term> terms = { { "Café", { "shared", "\u212Aelvin", "ſong", "λόγος", "µs", "İstanbul" } },
+                                      { "CAFÉ", { "SHARED", "kelvin", "song", "λόγοσ", "\u03BCs", "istanbul" } },
+                                      { "Straße", { "STRAẞE", "STRASSE" } },
+                                      { "Shared", { "café" } } };
+    CHECK_EQ(count_term_rules(terms, {}), 10u);
+    CHECK(has_phrase(terms, "KELVIN") && has_phrase(terms, "strasse") && !has_phrase(terms, "strase") && !has_phrase({}, "café"));
+
+    std::vector<Replacement> rules = { { "CAFÉ", "Café" }, { "Kelvin", "Café" }, { "SONG", "Café" }, { "ΛΌΓΟΣ", "Café" }, { "\u03BCs", "Café" }, { "STRAẞE", "Straße" }, { "STRASSE", "Straße" }, { "İstanbul", "Café" },
+                                       { "istanbul", "Café" }, { "istanbul", "CAFÉ" }, { "shared", "Café" }, { "SHARED", "Shared" }, { "kelvin", "CustomKelvin" }, { "plain", "Plain" }, { "song", "Café", false } };
+    remove_doubles(rules, terms);
+    const std::vector<Replacement> left = { { "istanbul", "Café" }, { "shared", "Café" }, { "kelvin", "CustomKelvin" }, { "plain", "Plain" }, { "song", "Café", false } };
+    CHECK(rules == left);
+    CHECK_EQ(count_term_rules(terms, rules), 6u);  // The user has a rule for four of them.
+    remove_doubles(rules, {});
+    CHECK(rules == left);
 }
 TEST("terms in CSV and .hexwords files") {
     const std::vector<Term> terms = { { "Hello, world", { "hello world", "hey, there", "say \"hi\"" } }, { "привет", { "café", "日本語", "🎙️🔥", "cafe\u0301" } } };

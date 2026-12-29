@@ -8,12 +8,6 @@ namespace cex {
 // The names of the audio devices that Cex makes start with this text. They are not microphones.
 inline constexpr std::string_view kOwnDevice = "local.cex.";
 
-struct Inputs {
-    std::vector<InputDevice> devices;
-    std::string              standard;  // The uid of the default input of the system.
-    [[nodiscard]] const InputDevice * find(std::string_view uid) const;
-    bool                              operator==(const Inputs &) const = default;
-};
 // The microphone for the options. With `failed`, the best one without that device.
 const InputDevice * choose_input(const Inputs & inputs, const Microphone::Options & options, std::string_view failed = {});
 

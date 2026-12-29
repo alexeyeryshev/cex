@@ -8,6 +8,8 @@
 // A long dictation is ready soon after its end, because the finished pieces are transcribed during the recording.
 // Main thread only.
 #pragma once
+#include "../audio/loudness.hpp"
+#include "piece.hpp"
 #include "speech.hpp"
 
 namespace cex {
@@ -16,7 +18,8 @@ struct TakeOptions {
     SpeechOptions                        speech;
     Fn<void(const std::string & text)>   live;                     // Gets the live words. Empty: no live words.
     Fn<void(const std::string & text)>   early;                    // Gets the text that `finish` gives if only silence follows.
-    Speech *                             draft           = nullptr;  // A model for the live words, if the main model cannot stream.
+    Speech *                             draft           = nullptr;  // A model for the live words, if the main model cannot stream,
+    std::string                          draft_language;             // and what it calls the language.
     bool                                 stream_is_final = false;  // The text of the stream is the result (`Settings::streaming`).
 };
 
@@ -28,12 +31,14 @@ class TakeTranscriber : NoCopy {
     void feed(std::span<const float> pcm);
     // The words on the screen can arrive after the start. The pieces from now on use them.
     void set_vocabulary(std::vector<SpeechTerm> vocabulary);
-    // Transcribes the audio until now, and then calls `early`. `finish` uses the result if only silence comes after it.
+    // Transcribes the audio until now, and then calls `early`. After another sound, this starts again by itself. `finish`
+    // uses the result if nothing is audible after it.
     void prepare();
     // The text is empty if nobody spoke. Call this one time, after the last `feed`.
     Task<Result<Transcript>> finish();
 
     [[nodiscard]] const std::vector<float> & audio() const;  // The whole recording.
+    [[nodiscard]] const Loudness &           loudness() const;
     // The words until now, for a dictation that ends with an error. The live words fill the gaps.
     [[nodiscard]] std::string text() const;
 
@@ -44,13 +49,5 @@ class TakeTranscriber : NoCopy {
 
 // Transcribes audio of any length. Other jobs can run between two pieces. `speech` must live until the end.
 Task<Result<Transcript>> transcribe_long(Speech & speech, Pcm pcm, SpeechOptions options = {}, std::stop_token stop = {}, Fn<void(double part)> progress = {});
-
-// The most samples that a model transcribes well in one piece.
-size_t piece_window(const SpeechInfo & info);
-// Joins the texts of pieces with one space, but without a space before a punctuation mark.
-std::string join_pieces(std::span<const std::string> texts);
-// Models invent such a phrase for silence: "Thank you.", "Bye."
-bool is_silence_phrase(std::string_view text);
-bool ends_with_question(std::string_view text);
 
 }  // namespace cex

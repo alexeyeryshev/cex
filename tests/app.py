@@ -35,6 +35,9 @@ def ask(line, seconds=5):
         s.sendall(line.encode() + b"\n")
         return b"".join(iter(lambda: s.recv(65536), b"")).decode().rstrip("\n")
 
+def cex(*words):
+    return subprocess.run([app.with_name("cex"), *words], env=env, capture_output=True, text=True, timeout=20)
+
 def api(method, path, body=None, token=None):
     info = json.loads((home / "local-api.json").read_text())
     c = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=5)
@@ -45,11 +48,11 @@ def api(method, path, body=None, token=None):
 def start():
     started = time.monotonic()
     p = subprocess.Popen([app, *quiet], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    while True:
-        try: ask("state"); break
+    while True:  # Without a pause, so this client comes before the app has its commands. It must wait for them.
+        try: first = ask("state"); break
         except OSError:
             if p.poll() is not None or time.monotonic() - started > 10: raise SystemExit(f"the app did not start: {p.stdout.read().decode()}")
-            time.sleep(0.005)
+    check("the first answer", first, lambda r: r.startswith("mode="))
     print(f"ready after {(time.monotonic() - started) * 1000:.0f} ms")
     return p
 
@@ -57,7 +60,7 @@ p = start()
 try:
     # The history. "Off" stops new entries, and the old ones stay.
     check("no history", ask("history"), "count=0")
-    check("import", subprocess.run([app.with_name("cex"), "import-hex", home / "hex"], env=env, capture_output=True).returncode, 0)
+    check("import", cex("import-hex", home / "hex").returncode, 0)
     check("reload", ask("reload"), lambda r: r.startswith("ok"))
     for keep, count in ("off", 2), ("forever", 2), ("30d", 1), ("off", 1):
         check(f"keep {keep}", ask(f"set history_retention {keep}"), f"ok history_retention={keep}")
@@ -67,6 +70,10 @@ try:
     # State and settings.
     check("state", ask("state"), lambda r: r.startswith("mode=hidden") and "window_open" not in r and "history_open=false" in r)
     check("state --json", json.loads(ask("state --json"))["mode"], "hidden")
+    now = json.loads(cex("status", "--json").stdout)
+    check("cex status --json", (now["running"], now["pid"], now["dictation"], now["meeting"], len(now["permissions"])), (True, p.pid, "idle", dict(state="idle"), 6))
+    check("cex status", cex("status").stdout, lambda r: f"(process {p.pid}, " in r and "\ndictation     idle\n" in r)
+    check("start at login", cex("launch-at-login").stdout, lambda r: r in ("launch-at-login=on\n", "launch-at-login=off\n"))  # Only a question.
     check("set", ask("set haptics 0"), "ok haptics=0")
     check("get", ask("get haptics"), "0")
     check("file", json.loads((home / "settings.json").read_text()).get("haptics"), False)
@@ -127,6 +134,11 @@ try:
     check("quit", ask("quit"), lambda r: r in ("ok quit", "ok quitting-after-idle"))
     check("exit code", p.wait(10), 0)
     check("no socket", (home / "ctl.sock").exists(), False)
+
+    # `cex quit` waits for the end of the app.
+    p = start()
+    check("cex quit", (cex("quit").stdout, p.wait(1)), ("Cex quit\n", 0))
+    check("cex status without an app", (cex("status").returncode, cex("status", "--json").stdout), (3, '{"running":false}\n'))
 
     # `kill` also saves the work.
     p = start()

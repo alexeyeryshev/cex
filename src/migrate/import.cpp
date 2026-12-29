@@ -1,10 +1,14 @@
 #include "../base/paths.hpp"
+#include "../meetings/library.hpp"
+#include "../store/shortcuts.hpp"
 #include "../text/unicode.hpp"
 #include "../text/vocabulary.hpp"
 #include "readers.hpp"
 
 #include <algorithm>
 #include <copyfile.h>
+#include <unistd.h>
+#include <unordered_set>
 
 namespace cex {
 namespace {
@@ -35,7 +39,8 @@ void add_modes(Settings & s, const HexData & data, Imported & done) {
             }
             s.dictation_modes.push_back(m);
             ++done.modes;
-        } else if (*same == kUnchanged && m != kUnchanged) {
+        } else if (*same == kUnchanged && m.global && m != kUnchanged) {
+            // A mode of Hex 3 can have the name "Global", but it is only for some apps.
             *same = m;
             ++done.modes;
         } else if (same->id == m.id && (same->transform.empty() || same->transform == "none") && m.id.starts_with("hex3-")) {
@@ -44,24 +49,40 @@ void add_modes(Settings & s, const HexData & data, Imported & done) {
     }
 }
 
+// Keeps the shortcuts of the user, and adds those with free keys.
+void add_shortcuts(Settings & s, const HexData & data, Imported & done) {
+    auto &     extra  = s.extra_dictation_hotkeys;
+    const auto before = extra;
+    std::erase_if(extra, [&](const Binding & b) { return b.conflicts(s.hotkey); });  // The main shortcut can be new.
+    for (const Binding & b : data.shortcuts)
+        if (extra.size() < kMaxExtraShortcuts && taken_by(s, b, extra_slot(extra.size())).empty()) extra.push_back(b);
+    done.settings += extra != before;
+}
+
 void change(Settings & s, const HexData & data, Imported & done) {
     for (const auto & [key, value] : data.values)
         if (!shorter(key, value, s) && set_setting(s, key, value)) ++done.settings;
     if (data.press) s.hotkey.press = *data.press, ++done.settings;
     done.hotkey = data.press || data.values.contains("hotkey");
+    add_shortcuts(s, data, done);
 
-    const auto add_new = [](auto & list, const auto & more, auto && same) {
-        const size_t before = list.size();
+    const auto add_new = [](auto & list, const auto & more, auto phrase) {
+        const size_t                    before = list.size();
+        std::unordered_set<std::string> known;
+        for (const auto & item : list) known.insert(folded(item.*phrase));
         for (const auto & item : more)
-            if (std::ranges::none_of(list, [&](const auto & old) { return same(old, item); })) list.push_back(item);
+            if (known.insert(folded(item.*phrase)).second) list.push_back(item);
         return list.size() - before;
     };
-    done.replacements = add_new(s.replacements, data.replacements, [](const Replacement & a, const Replacement & b) { return equal_folded(a.find, b.find); });
-    done.snippets     = add_new(s.snippets, data.snippets, [](const Snippet & a, const Snippet & b) { return equal_folded(a.trigger, b.trigger); });
-    done.commands     = add_new(s.personal_commands, data.commands, [](const TextCommand & a, const TextCommand & b) { return a.id == b.id || equal_folded(a.trigger, b.trigger); });
-    const size_t terms = s.vocabulary.size();
+    done.replacements = add_new(s.replacements, data.replacements, &Replacement::find);
+    done.snippets     = add_new(s.snippets, data.snippets, &Snippet::trigger);
+    for (const TextCommand & c : data.commands)
+        if (std::ranges::none_of(s.personal_commands, [&](const TextCommand & old) { return old.id == c.id || equal_folded(old.trigger, c.trigger); })) s.personal_commands.push_back(c), ++done.commands;
+    const auto terms = s.vocabulary;
     merge_terms(s.vocabulary, data.vocabulary);
-    done.terms = s.vocabulary.size() - terms;
+    done.terms      = s.vocabulary.size() - terms.size();
+    done.new_sounds = !done.terms && s.vocabulary != terms;
+    remove_doubles(s.replacements, s.vocabulary);  // An older version made rules from the terms.
     add_modes(s, data, done);
 }
 
@@ -80,23 +101,67 @@ std::optional<size_t> add_routes(const HexData::Routes & from, const router::Sta
     }
     return router.save(config) ? std::optional(count) : std::nullopt;
 }
+// Takes everything from Hex 4 if Cex has no configuration. Else only the rules for new places.
+std::optional<size_t> add_routing(const router::Config & from, const router::State & router) {
+    using Rules = std::vector<router::Rule>;
+    const bool is_new = !router.configured();
+    auto       config = is_new ? from : router.config();
+    size_t     count  = 0;
+    for (Rules router::Config::* const list : { &router::Config::aliases, &router::Config::sites, &router::Config::terminals, &router::Config::apps }) {
+        if (is_new) (config.*list).clear();
+        for (const router::Rule & r : from.*list)
+            if (!std::ranges::contains(config.*list, r.pattern, &router::Rule::pattern)) (config.*list).push_back(r), ++count;
+    }
+    // Both apps can use one folder, and the file of Hex stays as it is.
+    return (!is_new && !count) || router.save(config) ? std::optional(count) : std::nullopt;
+}
+
+// Clones a file or a folder, but not over another one. The good name comes last, so a crash leaves no half of a folder.
+bool clone(const std::string & from, const std::string & to) {
+    const std::string folder = folder_of(to), copy = std::format("{}/.{}.import-{}", folder, file_name(to), ::getpid());
+    if (file_info(to) || !make_folders(folder)) return false;
+    const bool good = ::copyfile(from.c_str(), copy.c_str(), nullptr, COPYFILE_CLONE | COPYFILE_RECURSIVE) == 0 && ::rename(copy.c_str(), to.c_str()) == 0;
+    if (!good) (void)remove_tree(copy);
+    return good;
+}
+size_t Imported::* count_of(std::string_view capture) {
+    const std::string kind = file_name(folder_of(capture));
+    return kind == "screenshots" ? &Imported::screenshots : kind == "annotations" ? &Imported::annotations : &Imported::recordings;
+}
+void add_files(const HexData & data, const std::string & home, const std::string & captures, Imported & done) {
+    for (const auto & from : data.captures) done.*count_of(from) += clone(from, std::format("{}/{}/{}", captures, file_name(folder_of(from)), file_name(from)));
+    done.approval = !data.approval.empty() && clone(data.approval, home + "/transform-trust.json");
+    for (const auto & folder : data.meeting_folders)
+        if (const auto copied = MeetingLibrary{ .root = home + "/meetings", .exports = {} }.import_hex(folder)) done.meetings += copied->imported;
+}
+
+bool is_hex4(const std::string & folder) { return file_exists(folder + "/history.sqlite"); }
 
 }  // namespace
 
 std::vector<std::string> hex_folders() {
-    std::vector<std::string> out;
-    if (const auto hex4 = environment("BLOOD_HEX_HOME", home_path(".blood-hex")); file_exists(hex4 + "/history.sqlite")) out.push_back(hex4);
-    if (const auto hex3 = environment("HEX_APPLICATION_SUPPORT_DIR", support_path("hex")); file_exists(hex3 + "/settings.json") || file_exists(hex3 + "/history.json")) out.push_back(hex3);
+    std::vector<std::string> out{ environment("BLOOD_HEX_HOME", home_path(".blood-hex")), environment("HEX_APPLICATION_SUPPORT_DIR", support_path("hex")) };
+    std::erase_if(out, [](const std::string & folder) {
+        return !is_hex4(folder) && !file_exists(folder + "/settings.json") && !file_exists(folder + "/history.json") && list_folder(folder + "/meetings").empty();
+    });
     return out;
 }
 HexData read_hex(std::span<const std::string> folders) {
     HexData data;
-    for (const auto & folder : folders) (file_exists(folder + "/history.sqlite") ? read_hex4 : read_hex3)(data, folder);
+    for (const auto & folder : folders) {
+        (is_hex4(folder) ? read_hex4 : read_hex3)(data, folder);
+        const auto   meetings = list_folder(folder + "/meetings");
+        const auto   count    = std::ranges::count_if(meetings, [&](const FileInfo & f) { return f.folder && file_exists(std::format("{}/meetings/{}/manifest.json", folder, f.name)); });
+        if (count) data.meeting_folders.push_back(folder + "/meetings"), data.meetings += static_cast<size_t>(count);
+    }
+    keep_first(data.replacements);
+    remove_doubles(data.replacements, data.vocabulary);  // Hex 4 also stores each term as a rule.
     return data;
 }
 
-void add_rule(std::vector<Replacement> & rules, Replacement rule) {
-    if (!rule.find.empty() && std::ranges::none_of(rules, [&](const Replacement & old) { return equal_folded(old.find, rule.find); })) rules.push_back(std::move(rule));
+void keep_first(std::vector<Replacement> & rules) {
+    std::unordered_set<std::string> known;
+    std::erase_if(rules, [&](const Replacement & r) { return r.find.empty() || !known.insert(folded(r.find)).second; });
 }
 bool add_value(HexData & to, std::string_view key, std::string_view text) {
     Settings   test;
@@ -105,15 +170,19 @@ bool add_value(HexData & to, std::string_view key, std::string_view text) {
     return good;
 }
 
-Result<Imported> import_hex(const HexData & data, SettingsStore & settings, HistoryStore & history, const router::State & router) {
+Result<Imported> import_hex(const HexData & data, SettingsStore & settings, HistoryStore & history, const Fn<std::string()> & captures) {
     if (!data.settings_error.empty()) return fail("{}", data.settings_error);
     if (!data.history_error.empty() && !data.has_settings) return fail("{}", data.history_error);
-    if (!data.has_settings && !data.has_history) return fail("No Hex 3 settings.json or history.json found");
+    if (!data.has_settings && !data.has_history && !data.meetings) return fail("No Hex 3 settings.json or history.json found");
 
     Imported done{ .empty = data.empty, .cancelled = data.cancelled, .has_history = data.has_history, .skipped = data.skipped, .history_error = data.history_error };
     if (data.has_settings)
         if (auto saved = settings.update([&](Settings & s) { change(s, data, done); }); !saved) return std::unexpected(saved.error());
-    if (data.routes) done.routes = add_routes(*data.routes, router);
+    const std::string   folder = captures();
+    const router::State router(folder + "/annotation-router");
+    if (data.routing) done.routes = add_routing(*data.routing, router), done.hex4 = true;
+    else if (data.routes) done.routes = add_routes(*data.routes, router);
+    add_files(data, folder_of(settings.path()), folder, done);
 
     // The recording of a dictation has the id of the dictation in its name, and the ids are new.
     std::deque<std::string> names;
@@ -133,15 +202,23 @@ Result<Imported> import_hex(const HexData & data, SettingsStore & settings, Hist
 }
 
 std::string HexData::summary() const {
-    return count_text({ { history.size(), "transcript" }, { replacements.size(), "replacement" }, { vocabulary.size(), "term" }, { snippets.size(), "snippet" }, { commands.size(), "command" }, { modes.size(), "mode" },
-                        { values.size() + press.has_value(), "setting" } });
+    Imported files{ .meetings = meetings };
+    for (const auto & from : captures) ++(files.*count_of(from));
+    const std::string own = count_text({ { history.size(), "transcript" }, { replacements.size(), "replacement" }, { vocabulary.size(), "vocabulary term" }, { snippets.size(), "snippet" },
+                                         { commands.size(), "command" }, { modes.size(), "mode" }, { values.size() + press.has_value() + !shortcuts.empty(), "setting" } });
+    return own + (own.empty() || files.files().empty() ? "" : ", ") + files.files();
 }
+std::string Imported::files() const { return count_text({ { screenshots, "screenshot" }, { recordings, "screen recording" }, { annotations, "annotation" }, { meetings, "meeting" } }); }
 std::string Imported::note() const {
     // The settings always count again, so they are news only next to other things.
-    const bool        with_settings = !replacements || transcripts || modes || hotkey;
-    const std::string what = count_text({ { transcripts, "transcript" }, { replacements, "replacement" }, { terms, "term" }, { snippets, "snippet" }, { commands, "command" }, { modes, "mode" }, { with_settings ? settings : 0, "setting" } });
+    const bool  with_settings = (!replacements && !terms) || transcripts || modes || hotkey;
+    std::string what = count_text({ { transcripts, "transcript" }, { replacements, "replacement" }, { terms, "vocabulary term" }, { snippets, "snippet" }, { commands, "command" }, { modes, "mode" },
+                                    { with_settings ? settings : 0, "setting" }, { hex4 ? routes.value_or(0) : 0, "routing rule" } });
+    if (const auto more = files(); !more.empty()) what += (what.empty() ? "" : ", ") + more;
     const size_t      old = skipped_transcripts();
-    std::string       out = !what.empty() ? std::format("Imported {} from Hex{}.", what, old ? std::format(" ({} skipped)", old) : "")
+    const std::string more = old ? std::format(" ({} skipped)", old) : "";
+    std::string       out = !what.empty() ? std::format("Imported {} from Hex{}.", what, more)
+                            : new_sounds  ? std::format("Updated vocabulary from Hex{}.", more)
                             : old         ? std::format("No new items in Hex ({} skipped).", plural(old, "transcript"))
                             : has_history ? "No new items in Hex."
                                           : "No new replacements in Hex.";

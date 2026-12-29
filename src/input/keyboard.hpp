@@ -26,10 +26,15 @@ class KeyLayout {
     Table plain_, command_;
 };
 
+// The accessibility permission, for all apps. From macOS 27.3 on, the user can also give it for some apps only. Then macOS
+// calls this app trusted, but the event tap gets no keys. The user can change it at any time, and the question is cheap.
+bool can_press_keys();
+
 // Our own events have this value in `kCGEventSourceUserData`, so our event tap does not see them as keys of the user.
 inline constexpr int64_t kOwnEvent = 0x436578;
-// Presses and releases a key. Requires the accessibility permission; without it, nothing happens and the result is false.
+// Presses and releases a key. If the app cannot press keys, nothing happens and the result is false.
 bool press_key(KeyCode code, Mods held = 0);
-bool type_character(char32_t c);
+// One key press for the whole text. macOS cuts it off after 20 UTF-16 units.
+bool type_text(std::string_view text);
 
 }  // namespace cex

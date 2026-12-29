@@ -84,7 +84,8 @@ class Watch : NoCopy {
 std::span<const BuiltIn> built_in_transformations() { return kBuiltIns; }
 
 std::string script_folder() {
-    if (auto folder = environment("CEX_CONFIG_DIR"); !folder.empty()) return folder;
+    for (const auto name : { "CEX_CONFIG_DIR", "HEX_CONFIG_DIR" })
+        if (auto folder = std::string(trim(environment(name))); !folder.empty()) return folder;
     auto own = home_path(".config/cex"), hex = home_path(".config/hex");
     return !file_exists(own) && file_exists(hex) ? hex : own;
 }

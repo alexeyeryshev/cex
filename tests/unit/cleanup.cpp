@@ -157,12 +157,13 @@ TEST("the last pass writes clock times") {
         { "at 2.30", "at 2:30" }, { "Let's meet on Thursday at 2.30.", "Let's meet on Thursday at 2:30." }, { "Lunch is 12.30 pm", "Lunch is 12:30 pm" }, { "(2.30pm)", "(2:30pm)" },
         { "7.05PM", "7:05PM" }, { "at\u00A02.30", "at\u00A02:30" }, { "at 0000", "at 00:00" }, { "meet at 1430, please.", "meet at 14:30, please." },
         { "meet at 1430 after shipping v2", "meet at 14:30 after shipping v2" }, { "at 2026 utc", "at 20:26 utc" }, { "2030 your time", "20:30 your time" },
+        { "]at 1430", "]at 14:30" }, { "”(at 1430", "”(at 14:30" }, { "The call (at 2.30) is short", "The call (at 2:30) is short" },
         { "from 09 to\t08,  30", "from 09:00 to\t08:30" }, { "from 18 to 20, 30", "from 18:00 to 20:30" }, { "from 09 to 10, 30", "from 09:00 to 10:30" },
     });
     check_finish({
         { "at 2026", {} }, { "version 2.30", {} }, { "Upgrade to version 2.30 today", {} }, { "2.30 meters", {} }, { "The pole is at 2.30 meters", {} }, { "Memory peaked at 2.30 GB", {} },
         { "Shares trading at 2.30 today", {} }, { "in 2026 and port 1800", {} }, { "at 1430 files", {} }, { "at 0.45", {} }, { "Meet me there. 1430 is fine.", {} },
-        { "at noon or around midnight", {} }, { "", {} },
+        { ":at 1430", {} }, { "…at 1430", {} }, { "#at 1430", {} }, { "at 1430 )files", {} }, { "at noon or around midnight", {} }, { "", {} },
     });
     std::string off = "at 2.30";
     finish_text(off, false);
@@ -358,22 +359,32 @@ TEST("a long text has windows with common words") {
 
 TEST("the clean-up is for English texts that are not only numbers") {
     const std::string_view english = "parakeet-unified-en-0.6b-Q8_0.gguf", many = "Qwen3-ASR-1.7B-Q8_0.gguf";
-    const auto             wants   = [](std::string_view text, std::string_view language, std::string_view file, const Mode & mode = {}, bool enabled = true) {
+    const auto             wants   = [](std::string_view text, std::string_view language, std::string_view file, const Mode & mode = {}, bool enabled = true, std::string_view heard = {}) {
         Settings s;
         s.cleanup_enabled = enabled;
         s.model_lang      = language;
-        return wants_cleanup(s, mode, file, text);
+        return wants_cleanup(s, mode, file, heard, text);
     };
     const auto hello = [&](std::string_view language, std::string_view file, const Mode & mode = {}) { return wants("um hello", language, file, mode); };
-    CHECK(hello("auto", english) && hello("auto", english, { .style = Style::casual }) && hello("en", many) && hello("EN-us", many) && hello(" en_GB ", many));
+    CHECK(hello("auto", english) && hello("auto", english, { .style = Style::casual }) && hello("en", many) && hello("en", "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf"));
+    CHECK(hello("EN-us", "my-model.gguf") && hello(" en_GB ", "my-model.gguf") && !hello("de", "my-model.gguf"));
     CHECK(hello("auto", "parakeet-tdt-0.6b-v2.gguf") && hello("", "ggml-base.en.bin") && hello("fr", many, { .language = "en" }));
-    CHECK(!hello("auto", many) && !hello("auto", "parakeet-tdt-0.6b-v3.gguf") && !hello("auto", "cohere-transcribe-2.0-Q8_0.gguf"));
-    CHECK(!hello("fr", english) && !hello("en", many, { .language = "de" }));
+    CHECK(hello("fr", english) && !hello("fr", many) && !hello("en", many, { .language = "de" }));  // An English model hears only English.
     CHECK(!hello("auto", english, { .style = Style::verbatim }) && !hello("auto", english, { .clean = false }) && !wants("um hello", "auto", english, {}, false) && !wants("   ", "auto", english));
     for (const std::string_view text : { "One, two, three, four, five, six, seven, eight, nine, ten.", "1355", "Twenty-one point five.", "one hundred and forty two", "minus 4,200.50",
                                          "“123”", "one two" })
         CHECK(!wants(text, "auto", english));
     for (const std::string_view text : { "And.", "Point one, the dataset has 1355 evaluation windows.", "Call me at five." }) CHECK(wants(text, "auto", english));
+
+    // With "Auto", the model tells what it heard. If it does not tell it, the text does.
+    const auto heard = [&](std::string_view language, std::string_view text) { return wants(text, "auto", many, {}, true, language); };
+    CHECK(heard("en", "um hello") && heard("en-US", "Ja.") && !heard("de", "Um, can you send me the report?") && !heard("en", "one two"));
+    for (const std::string_view text : { "Um, can you send me the report?", "Call me at five.", "So I think, uh, we should meet at five thirty.", "Deploy the new build to staging." }) CHECK(heard("", text));
+    for (const std::string_view text : { "um", "Ja.", "Kannst du mir bitte den Report schicken?", "Das Meeting ist im Office.", "On se voit au bureau demain.", "Det var en bra dag.", "Привет, как дела?", "明日会いましょう。" })
+        CHECK(!heard("", text));
+    std::string book;
+    for (int i = 0; i < 2000; ++i) book += "We talk about the plan for the next week, um, and then we go home. ";
+    CHECK(is_english(book) && !is_english(""));
 }
 
 std::string run(Cleanup & cleanup, std::string text, Cleanup::Options options = {}, std::stop_token stop = {}) {

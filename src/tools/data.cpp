@@ -10,6 +10,7 @@
 #include "../net/store_commands.hpp"
 #include "../text/pipeline.hpp"
 #include "../text/steps.hpp"
+#include "../text/unicode.hpp"
 #include "../text/vocabulary.hpp"
 #include "../update/updater.hpp"
 
@@ -36,11 +37,13 @@ CommandResult save(Data & data, std::string_view what, Fn<void(Settings &)> chan
 }  // namespace
 
 CommandResult vocab(Args & args) {
-    const auto  words  = args.rest();
-    const auto  action = words.empty() ? "" : words[0];
-    Data        data;
-    const auto  add = [&](std::span<const Term> more, const Fn<std::string(const Settings &)> & text) {
-        return save(data, "vocabulary", [&](Settings & s) { merge_terms(s.vocabulary, more); }, text);
+    const bool   json   = args.flag("--json");
+    const auto   words  = args.rest();
+    const auto   action = words.empty() ? "" : words[0];
+    Data         data;
+    const auto & all    = data.settings->vocabulary;
+    const auto   add    = [&](std::span<const Term> more, const Fn<std::string(const Settings &)> & text) {
+        return save(data, "vocabulary", [&](Settings & s) { merge_terms(s.vocabulary, more), remove_doubles(s.replacements, s.vocabulary); }, text);
     };
     if (action == "export-csv") return { 0, print_csv(data.settings->vocabulary), {} };
     if (action == "export-hexwords") return say("{}", print_hexwords(data.settings->vocabulary));
@@ -48,28 +51,41 @@ CommandResult vocab(Args & args) {
         if (words.size() < 2) return wrong("expected <file>");
         const auto text = read_file(std::string(words[1]), 16 << 20);
         if (!text) return failed(text.error());
+        if (!valid_utf8(*text)) return failed("{} is not a text in UTF-8", words[1]);
         const auto terms = action == "import-csv" ? parse_csv(*text) : parse_hexwords(*text);
         if (!terms) return failed(terms.error());
         return add(*terms, [&](const Settings & s) { return std::format("imported={} total={}", terms->size(), s.vocabulary.size()); });
     }
+    const auto total = [](const Settings & s) { return std::format("total={}", s.vocabulary.size()); };
     if (action == "add") {
-        const Term term = words.size() < 2 ? Term{} : make_term(words[1], join(words | std::views::drop(2), ","));
+        Term term = make_term(words.size() < 2 ? "" : words[1]);
         if (term.term.empty()) return wrong("expected <term> [sounds_like...]");
-        return add({ &term, 1 }, [](const Settings & s) { return std::format("total={}", s.vocabulary.size()); });
+        for (const auto sound : words | std::views::drop(2)) term.sounds_like.emplace_back(sound);
+        return add({ &term, 1 }, total);
+    }
+    if (action == "list") {
+        const auto line = [](const Term & t) { return t.term + (t.sounds_like.empty() ? "" : "\t" + sounds_text(t)); };
+        return json ? say("{}", to_json(data.settings->vocabulary)) : say("{}", all.empty() ? "The vocabulary is empty." : join(all | std::views::transform(line), "\n"));
+    }
+    if (action == "remove") {
+        if (words.size() != 2) return wrong("expected <term>");
+        const auto is_it = [&](const Term & t) { return equal_folded(t.term, trim(words[1])); };
+        if (std::ranges::none_of(all, is_it)) return failed("the vocabulary has no term '{}'", words[1]);
+        return save(data, "vocabulary", [&](Settings & s) { std::erase_if(s.vocabulary, is_it); }, total);
     }
     if (action == "add-cmd") {
         if (words.size() < 4) return wrong("expected <id> <trigger> <replacement>");
         return save(data, "personal commands", [&](Settings & s) { s.personal_commands.push_back({ std::string(words[1]), std::string(words[2]), std::string(words[3]) }); },
                     [](const Settings & s) { return std::format("commands={}", s.personal_commands.size()); });
     }
-    return usage("vocab", "export-csv|import-csv|export-hexwords|import-hexwords|add|add-cmd");
+    return usage("vocab", "list|add|remove|add-cmd|export-csv|import-csv|export-hexwords|import-hexwords");
 }
 
 CommandResult modes(Args & args) {
     const auto   words   = args.rest();
     const auto   action  = words.empty() ? "list" : words[0];
     const auto   word    = [&](size_t i) { return i < words.size() ? words[i] : std::string_view(); };
-    const auto   style   = parse_name<Style>(word(1));
+    const auto   style   = parse_name<Style>(lower_ascii(trim(word(1))));
     const auto   invalid = [] { return wrong("invalid style (verbatim|polished|casual|notes)"); };
     Data         data;
     const auto & all = data.settings->dictation_modes;
@@ -81,7 +97,8 @@ CommandResult modes(Args & args) {
     }
     if (action == "match") {
         const std::string app(word(1)), url(word(2));
-        const Mode *      mode = &mode_for(*data.settings, { .app = app, .bundle_id = app, .host = url });
+        // Without a name of the app, a part of the id is enough: "Mail" finds "com.apple.mail".
+        const Mode *      mode = &mode_for(*data.settings, { .bundle_id = app, .host = url });
         // The pipeline has a short way for modes that the user did not change.
         if (const auto global = std::ranges::find(all, true, &Mode::global); mode->id.empty() && global != all.end()) mode = &*global;
         return mode->id.empty() ? say("none\thost={}", host_of(url)) : say("{}\t{}\thost={}", mode->id, name_of(mode->style), host_of(url));
@@ -106,7 +123,8 @@ CommandResult modes(Args & args) {
 
 CommandResult api(Args & args) {
     const auto query    = args.value("--q").value_or("");
-    const auto limit    = std::min(args.value("--limit", parse_number<size_t>, "a number").value_or(kApiLimit), kApiMaxLimit);
+    const auto asked    = args.value("--limit", parse_typed<size_t>, "a number").value_or(0);
+    const auto limit    = asked ? std::min(asked, kApiMaxLimit) : kApiLimit;
     const auto folder   = args.value("--dir");
     const auto manifest = args.value("--manifest"), current = args.value("--current");
     const auto action   = args.word().value_or("capabilities");
@@ -141,25 +159,30 @@ CommandResult import_hex(Args & args) {
     HexData       hex = read_hex(folders);
     CommandResult r;
     const auto    error = [&](std::string_view why) { r.code = 1, r.err += std::format("error: {}\n", why); };
-    if (!hex.has_settings && !hex.has_history) return failed("neither settings.json nor history.json found in {}", folders.empty() ? environment("HEX_APPLICATION_SUPPORT_DIR", support_path("hex")) : join(folders, " and "));
+    if (!hex.has_settings && !hex.has_history && !hex.meetings)
+        return failed("neither settings.json nor history.json found in {}", folders.empty() ? environment("HEX_APPLICATION_SUPPORT_DIR", support_path("hex")) : join(folders, " and "));
     if (dry) return say("{}", hex.summary());
     // The history can be good if the settings are damaged.
     if (!hex.settings_error.empty()) error(std::exchange(hex.settings_error, {}));
 
     Data       data;
-    const auto done = import_hex(hex, data.settings, data.history, router::State(CaptureStore(data.settings).root() + "/annotation-router"));
+    const auto done = import_hex(hex, data.settings, data.history, [&] { return CaptureStore(data.settings).root(); });
     if (!done) return error(done.error().message), r;
     tell_app();
     if (!done->history_error.empty()) error(done->history_error);
-    if (hex.routes && !done->routes) error("could not write annotation-router/config.json");
-    if (done->has_history ? !done->history_error.empty() : r.code != 0) return r;
+    if ((hex.routes || hex.routing) && !done->routes) error("could not write annotation-router/config.json");
 
-    r.out = std::format("imported: {} replacements", done->replacements);
-    if (done->modes) r.out += std::format(", {} modes", done->modes);
-    if (done->hotkey) r.out += ", dictation shortcut";
-    if (done->routes) r.out += std::format(", {} routing rules", *done->routes);
-    r.out += done->has_history ? std::format(", {} transcripts (skipped {} duplicates, {} cancelled, {} empty)\n", done->transcripts, done->duplicates, done->cancelled, done->empty)
-                               : " (no history.json found)\n";
+    if (done->has_history ? done->history_error.empty() : r.code == 0) {
+        r.out = std::format("imported: {} replacements", done->replacements);
+        if (done->terms) r.out += std::format(", {} vocabulary term{}", done->terms, done->terms == 1 ? "" : "s");
+        if (done->modes) r.out += std::format(", {} modes", done->modes);
+        if (done->hotkey) r.out += ", dictation shortcut";
+        if (done->routes) r.out += std::format(", {} routing rules", *done->routes);
+        if (const auto files = done->files(); !files.empty()) r.out += ", " + files;
+        if (done->approval) r.out += ", the approval of the scripts";
+        r.out += done->has_history ? std::format(", {} transcripts (skipped {} duplicates, {} cancelled, {} empty)\n", done->transcripts, done->duplicates, done->cancelled, done->empty)
+                                   : " (no history.json found)\n";
+    }
     if (!done->skipped.empty()) r.out += std::format("skipped (unsupported): {}\n", list_skipped(done->skipped, 32));
     return r;
 }

@@ -491,7 +491,7 @@ using Show = Island::Show;
 struct Glass {
     std::vector<std::string> did;
     Island                   island{ false };
-    ui::Stage                stage{ [this](ui::Ui & ui) { island.draw(ui); }, { 648, 520 }, ui::make_theme(true, false), 1 };
+    ui::Stage                stage{ [this](ui::Ui & ui) { island.draw(ui); }, { 648, 520 }, ui::make_theme(true), 1 };
 
     Glass() {
         const auto say = [this](std::string what) { return [this, what] { did.push_back(what); }; };
@@ -515,11 +515,12 @@ struct Glass {
     }
     std::string take() { return join(std::exchange(did, {}), ", "); }
     bool        has(std::string_view label) const { return stage.find(label) != nullptr; }
-    // The place of a control in an island of this width: "152/32" is 32 points wide and starts 152 points after the left end.
-    std::string place(std::string_view label, float width) const {
+    // The place of a control on the glass: "107/38" is 38 points wide and starts 107 points after the left end.
+    std::string place(std::string_view label) const {
         const auto * n = stage.find(label);
-        return n ? std::format("{:.0f}/{:.0f}", n->rect.x - (648 - width) / 2, n->rect.w) : "none";
+        return n ? std::format("{:.0f}/{:.0f}", n->rect.x - island.shape().rect.x, n->rect.w) : "none";
     }
+    float width() const { return island.shape().rect.w; }
 };
 
 const std::vector<router::Session> kOpen{ { "s1", "Fix the layout of the settings page", "/Users/dev/code/web-app" }, { "s2", "Work", "/Users/dev/code/work" },
@@ -540,27 +541,30 @@ Island::Rule               rule_of(bool saved) {
 TEST("the island has the size of its content") {
     const TempFolder  dir;
     const std::string picture = dir / "sheet.png";
-    CHECK(ui::Stage([](ui::Ui & ui) { ui.canvas().fill(ui.bounds(), ui::rgb(0x00ff00)); }, { 100, 64 }, ui::make_theme(true, false)).save_png(picture).has_value());
-    // The numbers come from pictures of the reference app.
+    CHECK(ui::Stage([](ui::Ui & ui) { ui.canvas().fill(ui.bounds(), ui::rgb(0x00ff00)); }, { 100, 64 }, ui::make_theme(true)).save_png(picture).has_value());
+    // The numbers come from pictures of the reference app. A control takes the pointer up to the middle of the gap, and the last one up to the end of the glass and past it.
     using Places = std::vector<std::pair<std::string_view, std::string_view>>;
     const auto same = [&](Island::State state, float width, const Places & places, std::string_view press = {}) {
         Glass glass;
         glass.show(state);
         if (!state.picture.empty()) CHECK(run_until([&] { return glass.stage.send({}), glass.has("Open Contact Sheet"); })), glass.stage.advance(1);
         if (!press.empty()) glass.press(press), glass.stage.advance(1);
-        for (const auto & [label, place] : places) CHECK_EQ(std::format("{} {}", label, glass.place(label, width)), std::format("{} {}", label, place));
+        const Island::Shape now = glass.island.shape();
+        CHECK_EQ(now.rect.w, width);
+        CHECK(now.rect == ui::Rect((648 - width) / 2, 34, width, 44) && now.radius == 22 && now.alpha == 1);
+        for (const auto & [label, place] : places) CHECK_EQ(std::format("{} {}", label, glass.place(label)), std::format("{} {}", label, place));
     };
-    same({ .show = Show::recording }, 266, { { "Draw", "152/32" }, { "Finish", "190/32" }, { "Discard Recording", "228/32" } });
-    same({ .show = Show::recording }, 300, { { "Discard", "152/76" }, { "Keep", "234/60" } }, "Discard Recording");
-    same({ .show = Show::processing, .text = "Processing…" }, 138, { { "Close", "none" } });
-    same({ .show = Show::error, .text = "Couldn't start recording" }, 236, { { "Close", "198/32" } });
-    same({ .show = Show::saved, .text = std::string(kSaid), .detail = "OpenCode offline", .picture = picture }, 458, { { "Copy", "335/79" }, { "Close", "420/32" } });
-    same({ .show = Show::saved, .text = "Saved", .detail = "Checking OpenCode…", .picture = picture }, 326, { { "Copy", "203/79" }, { "Close", "288/32" } });
+    same({ .show = Show::recording }, 228, { { "Draw", "107/38" }, { "Finish", "145/38" }, { "Discard Recording", "187/57" } });
+    same({ .show = Show::recording }, 258, { { "Discard", "107/82" }, { "Keep", "189/85" } }, "Discard Recording");
+    same({ .show = Show::processing, .text = "Processing…" }, 138, { { "Close", "none" } });  // With a spinner.
+    same({ .show = Show::error, .text = "Couldn't start recording" }, 236, { { "Close", "195/57" } });
+    same({ .show = Show::saved, .text = std::string(kSaid), .detail = "OpenCode offline", .picture = picture }, 456, { { "Copy", "330/85" }, { "Close", "415/57" } });
+    same({ .show = Show::saved, .text = "Saved", .detail = "Checking OpenCode…", .picture = picture }, 322, { { "Copy", "196/85" }, { "Close", "281/57" } });
     Island::State ask = kAsk;
     ask.picture       = picture;
-    same(ask, 560, { { "Copy", "182/32" }, { "Send", "220/266" }, { "Choose Session", "486/30" }, { "Close", "522/32" } });
-    same({ .show = Show::sent, .text = "Sent to Fix the layout", .undo = 12s, .rule = rule_of(false) }, 398, { { "Always…", "186/83" }, { "Undo", "275/79" }, { "Close", "360/32" } });
-    same({ .show = Show::sent, .text = "Sent to Docs", .rule = rule_of(true) }, 266, { { "Always…", "135/87" }, { "Close", "228/32" } });
+    same(ask, 560, { { "Copy", "179/38" }, { "Send", "217/269" }, { "Choose Session", "486/33" }, { "Close", "519/57" } });
+    same({ .show = Show::sent, .text = "Sent to Fix the layout", .undo = 12s, .rule = rule_of(false) }, 398, { { "Always…", "183/89" }, { "Undo", "272/85" }, { "Close", "357/57" } });
+    same({ .show = Show::sent, .text = "Sent to Docs", .rule = rule_of(true) }, 266, { { "Always…", "132/93" }, { "Close", "225/57" } });
     same({ .show = Show::sent, .text = "Sent to Docs" }, 138, { { "Close", "none" } });
 }
 TEST("the controls of the island") {
@@ -589,6 +593,94 @@ TEST("the controls of the island") {
     CHECK(g.press("Copy") == "copy" && g.has("Copy"));
     CHECK_EQ(g.press("Close"), "closed");
     CHECK(g.island.shown() == Show::nothing && !g.has("Close"));
+}
+
+TEST("the island comes as a drop and goes as a drop") {
+    Glass g;
+    g.island.show({ .show = Show::recording });
+    g.stage.advance(1 / 60.);
+    CHECK(g.width() < 90 && g.island.shape().alpha < 0.4f);
+    g.stage.advance(1 / 60.);
+    g.stage.click(g.stage.find("Finish")->rect.center());  // Too early: the user cannot see it.
+    CHECK(g.take().empty());
+    float most = 0;
+    for (int i = 0; i < 60; ++i) g.stage.advance(1 / 60.), most = std::max(most, g.width());
+    CHECK(most > 228 && most < 234 && g.width() == 228 && g.island.shape().alpha == 1);
+
+    g.stage.press("Discard Recording"), g.stage.advance(1), g.island.show({ .show = Show::error, .text = "Error" }), g.stage.advance(1);
+    g.stage.press("Close"), g.stage.advance(0.05);
+    CHECK_EQ(g.take(), "closed");
+    CHECK(g.island.shown() == Show::nothing && g.island.shape().alpha == 1 && g.island.shape().rect.h < 44);  // First it becomes small, and then it fades.
+    const ui::Rect small = g.island.shape().rect;
+    g.stage.advance(0.1);
+    const float alpha = g.island.shape().alpha;
+    CHECK(alpha < 0.8f && alpha > 0.1f && g.width() < small.w);
+    g.island.show({ .show = Show::recording }), g.stage.advance(1 / 60.);  // The next capture starts now: the same glass comes back.
+    CHECK(g.island.shape().alpha > alpha - 0.1f && g.width() < 200 && g.island.shown() == Show::recording);
+    g.stage.advance(1);
+    CHECK(g.width() == 228 && g.island.shape().alpha == 1 && g.press("Finish") == "stop");
+}
+TEST("one state of the island dissolves into the next one") {
+    Glass g;
+    int   ms         = 83'000;
+    g.island.elapsed = [&] { return ms; };
+    g.show({ .show = Show::recording });
+    const ui::Point finish = g.stage.find("Finish")->rect.center();
+    ms                     = 99'000;
+    g.island.show(kAsk);
+    float last = g.width(), most = 0;
+    g.stage.advance(1 / 60.);
+    CHECK(g.width() - last < 40 && g.has("Finish") && g.stage.find("Recording")->value == "1:23");  // The old state does not change anymore.
+    g.stage.click(finish);
+    CHECK(g.take().empty());
+    for (int i = 0; i < 60; ++i) {
+        g.stage.advance(1 / 60.);
+        const ui::Rect now = g.island.shape().rect;
+        CHECK(now.center().x == 324 && now.y == 34 && now.h == 44 && std::abs(now.w - last) < 60);  // No jump.
+        last = now.w, most = std::max(most, now.w);
+    }
+    CHECK(most > 557 && most < 570 && last == 556 && !g.has("Finish"));
+}
+TEST("a part of the island comes and goes at its place") {
+    Glass g;
+    g.show({ .show = Show::recording });
+    const auto     end    = [&] { return g.island.shape().rect.right(); };
+    const ui::Rect finish = g.stage.find("Finish")->rect;
+    g.stage.press("Discard Recording"), g.stage.advance(1 / 60.);
+    g.stage.click(finish.center());  // The button goes, so a click has no effect. The next buttons are not there yet.
+    CHECK(g.take().empty() && g.has("Finish") && std::abs(g.stage.find("Finish")->rect.x - finish.x) < 1);
+    for (int i = 0; i < 40; ++i) {
+        g.stage.advance(1 / 60.);
+        if (const auto * keep = g.stage.find("Keep")) CHECK(std::abs(keep->rect.right() - 16 - end()) < 2);  // It hangs on the right wall.
+    }
+    CHECK(g.width() == 258 && !g.has("Finish"));
+
+    // The editor opens like a drawer: the glass goes down, and the sheet is never longer than the glass.
+    g.show({ .show = Show::sent, .text = "Sent to Fix the layout", .rule = rule_of(false) });
+    g.stage.press("Always…");
+    float tall = 44, most = 0;
+    for (int i = 0; i < 60; ++i) {
+        g.stage.advance(1 / 60.);
+        tall = g.island.shape().rect.h, most = std::max(most, tall);
+        if (i == 2) CHECK(tall > 60 && tall < 250);
+    }
+    CHECK(tall == 383 && most > 384 && most < 395 && g.width() == 320);
+    g.stage.press("Cancel"), g.stage.advance(0.05);
+    CHECK(g.island.shape().rect.h > 44 && g.island.shape().rect.h < 383 && g.press("Save rule").empty());
+    g.stage.advance(1);
+    CHECK(g.island.shape().rect.h == 44 && !g.has("Save rule"));
+}
+TEST("the light of the island tells that it works, and the island stays on the screen") {
+    Glass g;
+    g.island.place({ .frame = { 0, 0, 500, 300 }, .visible = { 0, 24, 500, 276 }, .id = 7 });
+    g.show({ .show = Show::processing, .text = "Processing…" });
+    CHECK(run_until([&] { return g.stage.advance(0.1), g.width() == 128; }, 20));  // Without a spinner when the light is ready.
+    g.show(kAsk);
+    CHECK_EQ(g.width(), 476);
+    CHECK(g.has("Close") && g.has("Send"));
+    g.show({ .show = Show::sending, .text = std::string(200, 'x') });
+    CHECK_EQ(g.width(), 476);
+    CHECK_EQ(NSStatusWindowLevel + ui::kAboveMenus, NSScreenSaverWindowLevel);
 }
 
 TEST("the island goes away after some seconds") {
@@ -796,7 +888,7 @@ TEST("a rule sends an annotation without a question") {
     p.offer(), CHECK(p.shows("Send"));
     p.glass.press("Choose Session"), p.glass.press("Always send"), p.glass.press("Docs");
     CHECK(p.shows("Sent to Docs") && p.rules() == "example.com>ses_1 " && p.notes.back().ends_with(" · remembered rule"));
-    CHECK_EQ(p.glass.stage.find("Always…")->rect.w, 87);  // With a check.
+    CHECK_EQ(p.glass.stage.find("Always…")->rect.w, 93);  // With a check.
     p.offer(), CHECK(p.shows("Sent to Docs"));
     p.glass.press("Always…");
     CHECK(p.glass.has("Done") && p.glass.has("Notes") && p.glass.has("docs"));
@@ -806,7 +898,7 @@ TEST("a rule sends an annotation without a question") {
     CHECK(p.rules() == "com.apple.Safari>/work/docs " && p.notes.back() == "Always sending Safari to docs");
     p.glass.press("Always…"), p.glass.press("Remove rule");
     CHECK(p.rules().empty() && p.notes.back() == "Removed routing rule for Safari");
-    CHECK_EQ(p.glass.stage.find("Always…")->rect.w, 83);
+    CHECK_EQ(p.glass.stage.find("Always…")->rect.w, 89);
     p.glass.press("Always…");
     CHECK(p.glass.has("Save rule"));
     p.glass.press("Save rule");
@@ -842,7 +934,7 @@ TEST("an annotation without OpenCode") {
     CHECK(run_until([&] { return p.server.requests.size() >= 7; }) && !run_until([&] { return p.glass.island.shown() != Show::nothing; }, 0.1));
 
     const std::string picture = p.temp / "sheet.png";
-    CHECK(ui::Stage([](ui::Ui &) {}, { 10, 10 }, ui::make_theme(true, false)).save_png(picture).has_value());
+    CHECK(ui::Stage([](ui::Ui &) {}, { 10, 10 }, ui::make_theme(true)).save_png(picture).has_value());
     p.offer({}, picture), CHECK(p.shows("Open Contact Sheet"));
     CHECK_EQ(p.glass.press("Open Contact Sheet"), "reveal sheet.png");
 }
@@ -917,7 +1009,7 @@ struct Studio {
     std::string                             clipboard, folder = temp / "annotations";
     std::optional<Annotate>                 annotate;
     std::array<Subscription, 3>             links;
-    ui::Stage                               stage{ [this](ui::Ui & ui) { annotate ? annotate->island().draw(ui) : void(); }, { 648, 520 }, ui::make_theme(true, false), 1 };
+    ui::Stage                               stage{ [this](ui::Ui & ui) { annotate ? annotate->island().draw(ui) : void(); }, { 648, 520 }, ui::make_theme(true), 1 };
 
     Studio() {
         slow_model = false;
@@ -1171,6 +1263,7 @@ TEST("the command line reads and changes packages") {
     for (const auto & [text, out] : clocks) CHECK_EQ(run({ "seek", text }), std::format("{}\n0", out));
     for (const std::string_view wrong : { "nope", "-5", "1:bad", "999999999999999999999:00", "nan", "", "1:-5", "-1:00", "inf" }) CHECK_EQ(run({ "seek", wrong }), "error: invalid clock\n2");
     CHECK_EQ(run({ "seek", "5", "120" }), "4880\t0:04\n0");
+    CHECK_EQ(run({ "seek", "5", "+5" }), "4995\t0:04\n0");
     CHECK_EQ(run({ "seek", "100ms", "120" }), "0\t0:00\n0");
     CHECK_EQ(run({ "seek", "500ms", "-250" }), "750\t0:00\n0");
 
@@ -1180,7 +1273,7 @@ TEST("the command line reads and changes packages") {
     CHECK_EQ(run({ "verify-receipt", receipt, "/a/b", "1001", "4242", "id", "77" }), "ok\n0");
     CHECK_EQ(run({ "verify-receipt", receipt, "/a/b", "1001", "4243", "id", "77" }), "mismatch\n1");
 
-    CHECK_EQ(run({ "prune", "--media-days", "0", "--bundle-days", "0" }), "prune_media=0 expire_dirs=0\n0");
+    CHECK_EQ(run({ "prune", "--media-days", "0", "--bundle-days", "+0" }), "prune_media=0 expire_dirs=0\n0");
     CHECK_EQ(run({ "prune", "--media-days", "x" }), "error: invalid --media-days\n2");
     p.annotation.created_at_ms = now_ms() - 20 * 86'400'000LL;
     CHECK(publish(dir / "annotations/x.hexannotation", p) && write_file(dir / "annotations/x.hexannotation/recording.mp4", "V") && write_file(dir / "annotations/x.hexannotation/audio.wav", "A"));

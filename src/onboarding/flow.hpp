@@ -33,6 +33,7 @@ struct Choice {
 };
 struct World {
     Access                  microphone = Access::unknown, accessibility = Access::unknown;
+    ControlList             control;            // Where the user allows the app to paste.
     bool                    in_front   = true;  // The guide has the keyboard. If not, the System Settings can have it.
     std::vector<Choice>     choices;            // The recommended one is the first.
     std::string             in_use;             // The path of the model of the settings.
@@ -40,6 +41,7 @@ struct World {
     enum class Engine : uint8_t { loading, ready, failed } engine = Engine::loading;
     std::optional<Download> download;
     bool                    starts_at_login = false;
+    bool                    grail           = true;  // The icon in the menu bar is the grail, and not the hexagon.
 };
 struct Requests {
     Fn<void(const std::string & id)>   download;

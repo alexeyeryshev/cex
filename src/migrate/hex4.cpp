@@ -116,35 +116,24 @@ void add_commands(HexData & to, std::string_view value) {
     for (const auto & f : rows(value))
         if (f.size() == 4 && !plain(f[1]).empty()) to.commands.push_back({ .id = plain(f[0]), .trigger = plain(f[1]), .text = plain(f[2]), .enabled = f[3] != "0" });
 }
-// "zoom.us|Zoom|always_record;meet.google.com|Google Meet|ask"
-void add_meeting_apps(HexData & to, std::string_view value) {
-    std::vector<MeetingApp> apps;
-    for (const auto item : split(value, ';'))
-        if (const auto f = split(item, '|'); f.size() == 3 && !trim(f[0]).empty())
-            if (const auto policy = parse_name<MeetingPolicy>(trim(f[2]))) apps.push_back({ std::string(trim(f[0])), std::string(trim(f[1])), *policy });
-    if (!apps.empty()) add_value(to, "meetings_providers", to_json(apps));
+void add_shortcuts(HexData & to, std::string_view value) {
+    for (const auto word : split_words(value))
+        if (const auto b = Binding::parse(word)) to.shortcuts.push_back(*b);
 }
 
 void add_settings(HexData & to, const std::map<std::string, std::string> & values) {
     for (const auto & [key, value] : values) {
-        if (key == "first_launch_done" || key == "updater_rollout_bucket" || key == "vocab_v2_hexwords" || key == "replacements") continue;
+        if (key == "onboarding_done" || key == "first_launch_done" || key == "updater_rollout_bucket" || key == "vocab_v2_hexwords" || key == "replacements") continue;
+        else if (key == "meetings_providers" && trim(value).empty()) continue;  // The choices of the user in Cex stay.
         else if (key == "dictation_modes") add_modes(to, value);
         else if (key == "personal_commands") add_commands(to, value);
-        else if (key == "meetings_providers") add_meeting_apps(to, value);
         else if (key == "snippets") to.snippets.append_range(parse_snippets(value));
+        else if (key == "extra_dictation_hotkeys") add_shortcuts(to, value);
         else if (key != "model_path" || file_exists(value)) add_value(to, key, value);
     }
     if (const auto words = values.find("vocab_v2_hexwords"); words != values.end())
         if (const auto terms = parse_hexwords(words->second)) merge_terms(to.vocabulary, *terms);
-    // Hex also stores each term as a replacement. Here a term is enough.
-    const auto from_term = [&](const Replacement & r) {
-        return std::ranges::any_of(to.vocabulary, [&](const Term & t) {
-            return r.with == t.term && (equal_folded(r.find, t.term) || std::ranges::any_of(t.sounds_like, [&](const auto & sound) { return equal_folded(r.find, sound); }));
-        });
-    };
-    if (const auto rules = values.find("replacements"); rules != values.end())
-        for (auto & r : parse_replacements(rules->second))
-            if (!from_term(r)) add_rule(to.replacements, std::move(r));
+    if (const auto rules = values.find("replacements"); rules != values.end()) to.replacements.append_range(parse_replacements(rules->second));
 }
 
 // --- History ---
@@ -176,6 +165,21 @@ void add_entry(HexData & to, sqlite3_stmt * row, const std::string & recordings)
     else to.history.push_back(e);
 }
 
+// --- Files ---
+
+// The captures are next to the database, or in a folder of the user.
+void add_captures(HexData & to, const std::string & folder) {
+    constexpr struct {
+        std::string_view name;
+        bool             folders;
+        std::string_view kinds;
+    } kFolders[] = { { "screenshots", false, "png jpg jpeg" }, { "screen-recordings", false, "mp4 mov" }, { "annotations", true, "hexannotation scrawl" } };
+    for (const auto & [name, folders, kinds] : kFolders)
+        for (const FileInfo & f : list_folder(std::format("{}/{}", folder, name)))
+            if (!f.link && f.folder == folders && std::ranges::contains(split(kinds, ' '), extension(f.name))) to.captures.push_back(std::format("{}/{}/{}", folder, name, f.name));
+    if (const router::State state(folder + "/annotation-router"); state.configured()) to.routing = state.config();
+}
+
 }  // namespace
 
 void read_hex4(HexData & to, const std::string & folder) {
@@ -184,6 +188,9 @@ void read_hex4(HexData & to, const std::string & folder) {
     to.has_settings = to.has_history = true;
     if (!hex.each("SELECT key, value FROM settings", [&](sqlite3_stmt * row) { values.insert_or_assign(text(row, 0), text(row, 1)); })) to.settings_error = "could not read Hex history.sqlite";
     else add_settings(to, values);
+    const std::string own(trim(values["capture_folder"]));
+    add_captures(to, own.starts_with('/') ? own : folder);
+    if (const auto info = file_info(folder + "/transform-trust.json"); info && !info->link && !info->folder) to.approval = folder + "/transform-trust.json";
     const size_t before = to.history.size();
     if (!hex.each("SELECT * FROM transcripts ORDER BY created_ms, id", [&](sqlite3_stmt * row) { add_entry(to, row, folder + "/recordings"); })) to.history.resize(before), to.history_error = "could not read Hex history.sqlite";
 }

@@ -21,9 +21,10 @@ template <class S, class T> struct Field {
     std::string_view name;
     T S::*           member;
     bool (*valid)(const T &) = nullptr;  // A value that is not valid does not load.
+    std::string_view expected = {};      // What is valid, for a message: "26|28|30".
 };
 template <class S, class T> Field(const char *, T S::*) -> Field<S, T>;
-template <class S, class T> Field(const char *, T S::*, bool (*)(const T &)) -> Field<S, T>;
+template <class S, class T> Field(const char *, T S::*, std::type_identity_t<bool (*)(const T &)>, const char * = "") -> Field<S, T>;
 template <class S, class T> struct Sparse : Field<S, T> {
     constexpr Sparse(const char * name, T S::* member) : Field<S, T>{ name, member } {}
     constexpr bool unset(const S & s) const { return s.*(this->member) == T{}; }

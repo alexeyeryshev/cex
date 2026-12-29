@@ -1,9 +1,9 @@
-// The capsule on the screen, 12 points from a corner. The user can pull it with the pointer and throw it to another corner.
+// The capsule of a meeting on the screen, 12 points from a corner. The user can pull it with the pointer and throw it to another corner.
 //
 //     CapsuleWindow capsule(settings, calls, meetings);
 //
-// The window exists only while `calls.capsule()` is not empty. It never takes the keyboard, and it does not show in
-// recordings of the screen.
+// The window exists only while `calls.capsule()` is not empty. It never takes the keyboard, and it does not show in recordings of the screen. The
+// glass is dark in the light theme too.
 #pragma once
 #include "../ui/window.hpp"
 #include "calls.hpp"
@@ -50,11 +50,11 @@ class CapsuleWindow : NoCopy {
     Calls &                     calls_;
     Capsule                     capsule_;
     CapsulePlace                place_;
-    ui::Size                    room_;    // The window has room for a pill of this size.
+    ui::Size                    room_;    // The window has room for a capsule of this size.
     std::optional<ui::Point>    press_;   // On the screen, during a pull.
     double                      time_ = 0;
     int64_t                     second_ = 0;
-    std::array<Subscription, 2> connections_, theme_;
+    std::array<Subscription, 2> connections_;
     Alive                       alive_;
     std::unique_ptr<ui::Window> window_;
 };

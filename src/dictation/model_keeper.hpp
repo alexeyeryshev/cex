@@ -30,6 +30,8 @@ class ModelKeeper : NoCopy {
     [[nodiscard]] std::string file() const;
     // The language and the names of the user, for each job of the speech model. A mode can have a language of its own.
     [[nodiscard]] SpeechOptions options(std::string_view language_of_mode = {}) const;
+    // What the model of `live` calls this language: "de-DE" for "de".
+    [[nodiscard]] std::string draft_language(std::string_view language_of_mode = {}) const;
 
   private:
     void               update();

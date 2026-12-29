@@ -196,7 +196,6 @@ class Writer {
     Writer & key(std::string_view name) { return start(name), first_ = true, *this; }
     // Text that is JSON already.
     Writer & raw(std::string_view key, std::string_view json) { return start(key), out_ += json, *this; }
-    Writer & raw_item(std::string_view json) { return start(), out_ += json, *this; }
 
     [[nodiscard]] const std::string & text() const { return out_; }
 

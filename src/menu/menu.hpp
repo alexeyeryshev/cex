@@ -15,7 +15,7 @@
 #include "../window/pane.hpp"
 
 #ifdef __OBJC__
-@class NSMenu;
+@class NSImage, NSMenu;
 #endif
 
 namespace cex {
@@ -27,6 +27,7 @@ struct Activity {
     std::optional<std::chrono::milliseconds> movie, meeting;  // The time of the screen recording and of the meeting, while they record.
     bool busy_meeting = false;                                // A meeting starts, records, or becomes text.
     bool call         = false;                                // A call that the user can record.
+    std::string_view warning = {};                            // Of the meeting: "Microphone is silent".
 };
 
 // What the menu shows, besides the settings.
@@ -60,7 +61,7 @@ struct MenuState {
 // What the items do. Each action runs after the menu closed.
 struct MenuActions {
     std::function<void(Tab)>                      open;  // The main window.
-    std::function<void()>                         toggle_dictation, transcribe_file, paste_last, open_picker, toggle_pause, press_update, quit, stop_meeting, stop_movie;
+    std::function<void()>                         toggle_dictation, transcribe_file, paste_last, open_picker, toggle_pause, press_update, quit, record_meeting, stop_meeting, copy_meeting, stop_movie;
     std::function<void()>                         capture_area, capture_window, capture_screen, copy_text, record_screen, annotate;
     std::function<void(const std::string & id)>   select_model;
     std::function<void(const std::string & path)> open_capture, copy_capture, pin_capture, restore_capture;  // The last one shows the card on the screen again.
@@ -83,9 +84,13 @@ struct StatusLook {
     enum class Icon : uint8_t { idle, recording, movie, call, error } icon = Icon::idle;
     std::string title;  // " 01:23"
     bool        visible = true;
+    bool        grail   = true;  // The glyph is the one of the app icon: the grail, or a hexagon for the others.
     bool        operator==(const StatusLook &) const = default;
 };
 StatusLook status_look(const Settings & settings, const Activity & activity);
+#ifdef __OBJC__
+NSImage * status_image(const StatusLook & look);
+#endif
 
 class StatusItem : NoCopy {
   public:

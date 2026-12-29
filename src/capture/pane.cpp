@@ -126,7 +126,7 @@ void CapturesPane::draw(Ui & ui, Rect page) {
 void CapturesPane::header(Ui & ui, Rect page) {
     page_header(ui, page, "Captures");
     constexpr std::string_view kParts[] = { "Captures", "Settings" };
-    const Rect bar = page_column({ page.x, page.y, page.w, size::header }), parts{ bar.x + 88, bar.center().y - size::control_h / 2, Ui::segments_width(kParts), size::control_h };
+    const Rect bar = page_column({ page.x, page.y, page.w, size::header }), parts{ bar.x + ui.title_width("Captures"), bar.center().y - size::control_h / 2, Ui::segments_width(kParts), size::control_h };
     if (const auto part = ui.segments(parts, kParts, settings_)) {
         show_list();
         settings_ = *part == 1;
@@ -320,7 +320,7 @@ void CapturesPane::settings(Column & c) {
     };
     const auto change = [&](Fn<void(Settings &)> f) {
         const bool saved = captures_.settings.update(std::move(f)).has_value();
-        note_            = saved ? "" : "Could not save capture settings (active until restart)";
+        note_            = saved ? "" : "Could not save capture settings";
         if (saved) tap();
     };
     const auto card = [&](std::string_view title, const Fn<void(Card &)> & rows) {

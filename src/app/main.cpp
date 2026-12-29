@@ -15,8 +15,8 @@ Usage: cex-app [--open-settings] [--hidden] [--no-model] [--no-hotkey]
   --no-model        Do not load the speech models
   --no-hotkey       Do not listen to the keyboard
 
-Usage: cex-app --headless-render PNG [PAGE|hud] [--light] [--blood] [--size WxH] [--pointer X,Y] [--press LABEL] [--type TEXT]
-                                     [--mode M] [--level 0..100] [--text TEXT] [--scope STYLE]
+Usage: cex-app --headless-render PNG [PAGE|hud] [--light] [--theme holy|standard|blood] [--size WxH] [--pointer X,Y] [--press LABEL] [--type TEXT]
+                                     [--mode M] [--level 0..100] [--text TEXT] [--message TEXT] [--scope STYLE]
        cex-app --headless-record FOLDER [--scene NAME] [--frames N] [--fps N] [--light]
   Draw the app into pictures, with sample data and without a window
 
@@ -52,7 +52,7 @@ int main(int argc, char ** argv) {
     }
     const std::string socket = data_path("ctl.sock");
     Commands          commands;
-    auto              server = ControlServer::open(socket, commands);
+    auto              server = ControlServer::open(socket);
     if (!server && ask_app(socket, "state", 500ms).kind != Answer::no_app) return show_running_app(socket);
 
     Process            process;
@@ -61,6 +61,10 @@ int main(int argc, char ** argv) {
         app.reset();
         server = fail("closed");
         Process::finish();
+    });
+    // From the main loop: the app has its commands, and it can end in the right way, before a client gets an answer.
+    on_main([&] {
+        if (server) server->serve(commands);
     });
     process.run();
 }

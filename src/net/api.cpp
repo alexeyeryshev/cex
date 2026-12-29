@@ -47,6 +47,7 @@ constexpr std::pair<std::string_view, std::string_view> kCaptures[] = {
     { "area", "area" },         { "screenshot", "area" },    { "window", "window" }, { "win", "window" },     { "screen", "screen" },
     { "full_screen", "screen" }, { "full-screen", "screen" }, { "fullscreen", "screen" }, { "record", "record" }, { "recording", "record" },
     { "video", "record" },      { "text", "text" },          { "ocr", "text" },      { "ocr_text", "text" },  { "ocr-text", "text" },
+    { "annotate", "annotate" },
 };
 
 bool has_control(std::string_view s) {

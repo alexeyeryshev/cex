@@ -34,7 +34,7 @@ the code is complete, but that nobody ran it: it records the screen, or it needs
 
 | Feature | How it behaves (short) | State | Checked with |
 | --- | --- | --- | --- |
-| Bar | Stop, the time, the voice, microphone, system audio, camera, draw, discard, and a grip. It shows near the lower edge of the recorded screen, and it is dark in each theme. | done | Test; pictures |
+| Bar | Stop, the time, the voice, microphone, system audio, camera, draw, discard, and a grip. It shows near the lower edge of the recorded screen, also above menus, and it is dark in each theme. | done | Test; pictures. The level of the window: not run |
 | Move | Each part of the bar moves it. It stays on the screen. A drag is not a click. | done | Test of the place; a real window: not run |
 | Buttons | A sound that the recording does not have, and a camera without a permission text in the app, have a gray button. | done | Test; pictures |
 | Draw | Opens the tools of `src/annotate` on the recorded area. Their Escape also switches the button off. | done | Test with fake tools; the real tools: not run |

@@ -1,10 +1,10 @@
 // All shortcuts of the app. Main thread only.
 //
 //   Shortcuts shortcuts(event_tap, dictation);
-//   shortcuts.configure({ .dictation = settings->hotkey, .cancel = settings->cancel_hotkey });
+//   shortcuts.configure({ .dictation = { settings->hotkey }, .cancel = settings->cancel_hotkey });
 //   shortcuts.start();                                             // Again after a change of the permissions.
 //
-// The shortcut of the dictation is built in. Another feature adds its own:
+// The shortcuts of the dictation are built in. Another feature adds its own:
 //   Subscription area = shortcuts.add({ .keys = [&] { return settings->capture_area_hotkey; }, .pressed = [&] { capture.area(); } });
 //   shortcuts.update();                                            // After a change of something that `keys` or `in_use` reads.
 #pragma once
@@ -22,6 +22,8 @@ class DictationControl : NoCopy {
     virtual void               start(bool hands_free, Time key) = 0;  // `key` is the time of the key press.
     virtual void               stop(Time key)                   = 0;
     virtual void               cancel()                         = 0;
+    virtual void               ask_to_cancel()                  = 0;  // The next press of the key for cancel is an answer.
+    virtual void               keep_recording()                 = 0;  // The recording goes on without the key.
     virtual void               typed()                          = 0;  // The user pressed a key or a button. A Return that waits must not come.
     // The user clicked during a recording. Calls the function if the click selected neither another app nor a text field.
     virtual void clicked(Fn<void()> elsewhere) = 0;
@@ -44,11 +46,11 @@ struct Shortcut {
 class Shortcuts : NoCopy {
   public:
     struct Config {
-        Binding   dictation = Binding::dictation();
-        CancelKey cancel;
-        bool      cancel_any_phase = false;
-        bool      caps_lock = false, middle_button = false;  // They start and stop a hands-free recording.
-        bool      operator==(const Config &) const = default;
+        std::vector<Binding> dictation = { Binding::dictation() };  // The main shortcut first.
+        CancelKey            cancel;
+        bool                 cancel_any_phase = false;
+        bool                 caps_lock = false, middle_button = false;  // They start and stop a hands-free recording.
+        bool                 operator==(const Config &) const = default;
     };
 
     Shortcuts(KeySource & source, DictationControl & dictation);
@@ -69,7 +71,10 @@ class Shortcuts : NoCopy {
     // The keys arrive here. A window can also send its own events, if the app has no permission for the event tap.
     void handle(const KeyEvent & e);
 
-    // The app can set these two.
+    // The shortcut of this dictation. Without a dictation: the main one.
+    [[nodiscard]] const Binding & dictation_keys() const { return matchers_.owner().binding(); }
+
+    // The app can set these.
     Fn<bool()> pointer_on_hud;   // The HUD gets the click, so it is not a click in an app.
     Fn<bool()> option_in_use;    // The overlay for pictures of the screen uses ⌥ itself.
 
@@ -90,7 +95,7 @@ class Shortcuts : NoCopy {
     KeySource &                          source_;
     DictationControl &                   dictation_;
     Config                               config_;
-    Matcher                              matcher_{ config_.dictation };
+    Matchers                             matchers_{ config_.dictation };
     std::vector<std::weak_ptr<Shortcut>> shortcuts_;
     std::optional<Down>                  down_;
     State                                state_ = State::on;
@@ -101,7 +106,7 @@ class Shortcuts : NoCopy {
     Subscription                         on_take_;
     Alive                                alive_;
 
-    void reset_matcher();
+    void reset_matchers();
     void run(Matcher::Action action, const KeyEvent & e);
     bool follow(const KeyEvent & e);
     bool find(const KeyEvent & e, bool only_in_use);

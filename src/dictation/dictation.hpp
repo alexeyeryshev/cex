@@ -9,7 +9,7 @@ struct DictationStatus {
     enum class Phase : uint8_t { idle, listening, transcribing, error } phase = Phase::idle;
     bool              hands_free = false;  // The recording continues without a key.
     std::string       live_text;           // Only with live words.
-    std::string       message;             // The error.
+    std::string       message;             // The error, or a question during the recording.
     Clock::time_point started{};
     std::string       app;                 // The bundle id of the app that gets the text.
     bool              operator==(const DictationStatus &) const = default;

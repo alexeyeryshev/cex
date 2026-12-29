@@ -15,12 +15,6 @@ bool can_announce(const CalendarEvent & e, int64_t now, std::span<const std::str
     return is_meeting(e) && now < e.end_ms && now <= e.start_ms + kGrace && !std::ranges::contains(dismissed, e.id);
 }
 
-bool is_web_address(std::string_view s) {
-    if (std::ranges::any_of(s, [](unsigned char c) { return c <= ' ' || c == 0x7f; })) return false;
-    const size_t start = starts_ascii(s, "https://") ? 8 : starts_ascii(s, "http://") ? 7 : s.size();
-    return start < s.size() && !std::string_view("/\\?#").contains(s[start]);
-}
-
 }  // namespace
 
 const CalendarEvent * event_at(CalendarEvents events, int64_t now) {
@@ -68,17 +62,6 @@ std::string start_label(int64_t start, int64_t now) {
     if (!minutes) return "in <1m";
     if (!hours) return std::format("in {}m", minutes);
     return minutes % 60 ? std::format("in {}h {}m", hours, minutes % 60) : std::format("in {}h", hours);
-}
-
-std::string call_link(const CalendarEvent & e) {
-    if (const auto url = trim(e.url); is_web_address(url)) return std::string(url);
-    for (size_t at = 0; (at = find_ascii(e.location, "https://", at)) != std::string::npos; ++at) {
-        std::string_view url = std::string_view(e.location).substr(at);
-        url                  = url.substr(0, std::ranges::find_if(url, [](unsigned char c) { return c <= ' '; }) - url.begin());
-        while (!url.empty() && std::string_view(")>.,;\"'").contains(url.back())) url.remove_suffix(1);
-        if (is_web_address(url)) return std::string(url);
-    }
-    return {};
 }
 
 }  // namespace cex

@@ -81,6 +81,9 @@ void MeetingsPane::hidden() {
 
 bool MeetingsPane::needs_setup() const { return view_ == View::recordings && !settings_->meetings_enabled && meetings_.list().empty() && !meetings_.current(); }
 
+// Without this permission, a recording has only the voice of the user.
+bool MeetingsPane::needs_sound() const { return (settings_->meetings_enabled || meetings_.current()) && !actions_.granted(Permission::system_audio); }
+
 // The running meeting is newer than its file.
 const Meeting & MeetingsPane::newest(const Meeting & m) const {
     const Meeting * now = meetings_.current();
@@ -118,8 +121,6 @@ void MeetingsPane::update() {
     } else if (m && (!loaded_ || *shown_ != *m)) {
         start(read(m->folder));
     }
-    if (view_ == View::recordings && !needs_setup()) watch_.reset();
-    else if (!watch_) watch_ = actions_.watch();
     redraw();
 }
 Task<> MeetingsPane::read(std::string folder) {
@@ -221,6 +222,9 @@ void MeetingsPane::draw(Ui & ui, Rect page) {
         open(View::recordings);
     }
     if (!listed_) return void(page_header(ui, page, "Meetings"));
+    // The page looks for new permissions while it shows them.
+    if (view_ == View::recordings && !needs_setup() && !needs_sound()) watch_.reset();
+    else if (!watch_) watch_ = actions_.watch();
     if (needs_setup()) return setup(ui, page);
 
     split_    = page.w >= kSplit;
@@ -230,6 +234,7 @@ void MeetingsPane::draw(Ui & ui, Rect page) {
     ScrollState * scroll = nullptr;
     body.cut_top(44);
     body.cut_bottom(1);
+    silence(ui, body);
     const Rect side{ body.x, body.y, split_ ? std::clamp(body.w * 0.4f, 250.f, 316.f) : body.w, body.h };
     if (meetings_.list().empty()) {
         if (calls_.offer()) offer(ui, { side.x, side.y + size::control_h, side.w, 70 }), body.cut_top(70);
@@ -249,10 +254,29 @@ void MeetingsPane::draw(Ui & ui, Rect page) {
     if (scroll && !ui.editing()) ui.scroll_keys(*scroll);
 }
 
+// A side that Cex cannot hear, and the way to the settings of macOS.
+void MeetingsPane::silence(Ui & ui, Rect & body) {
+    std::vector<Banner>     rows;
+    std::vector<Permission> pages;
+    if (calls_.silence() == Silence::microphone) {
+        rows.push_back({ "mic.slash.fill", text_of(Silence::microphone), "Another app may be using it, so your side may be missing.", "Open System Settings" });
+        pages.push_back(Permission::microphone);
+    }
+    if (needs_sound()) {
+        rows.push_back({ "speaker.slash.fill", "Cex can’t hear the other participants", "Only your microphone is recorded until you allow System Audio Recording.", "Open System Settings" });
+        pages.push_back(Permission::system_audio);
+    }
+    if (!rows.empty()) body.cut_top(8);  // The buttons of the header are near.
+    Column column(ui, body);
+    if (const auto i = column.banners(rows)) actions_.allow(pages[static_cast<size_t>(*i)]);
+    body.cut_top(column.height());
+}
+
 void MeetingsPane::header(Ui & ui, Rect page, Rect column) {
     constexpr std::string_view views[] = { "Recordings", "Settings" };
-    const Rect                 tabs{ column.x + 90, page.y + 14, Ui::segments_width(views), size::control_h };
-    ui.canvas().text({ column.x, page.y, 90, size::header + 1 }, "Meetings", { .size = size::title, .weight = Weight::semibold }, ui.theme().text);
+    const float                name = ui.title_width("Meetings");
+    const Rect                 tabs{ column.x + name, page.y + 14, Ui::segments_width(views), size::control_h };
+    ui.title({ column.x, page.y, name, size::header + 1 }, "Meetings");
     if (view_ == View::settings || meetings_.list().empty()) ui.canvas().hairline(page.x + 0.5f, page.y + size::header, page.w - 1, ui.theme().divider);
     record_button(ui, { tabs.right() + 12, tabs.y, column.right() - tabs.right() - 12, tabs.h });
     if (const auto to = ui.segments(tabs, views, static_cast<int>(view_))) open(static_cast<View>(*to));
@@ -384,7 +408,8 @@ void MeetingsPane::meeting_row(Ui & ui, Rect r, const Meeting & m, size_t i, boo
     c.text({ right - w, r.y + 10.5f, w, 16 }, clock, small, on ? t.text2 : t.text3, Align::right);
     c.text({ left, r.y + 30, right - left - (open ? 100 : 0), 16 }, state_line(m, actions_.now_ms()), kSub, alarm ? t.danger : t.text2);
     if (open) {
-        const auto icon = [&](std::string_view symbol, std::string_view label, Color color) { return ui.icon_button(actions.cut_left(24), symbol, { .tooltip = label, .color = color }); };
+        // From the right to the left.
+        const auto icon = [&](std::string_view symbol, std::string_view label, Color color) { return ui.icon_button(actions.cut_right(24), symbol, { .tooltip = label, .color = color }); };
         const bool read = icon("chevron.right", "Open", t.text2), copies = icon(done ? "checkmark" : "doc.on.doc", "Copy Markdown", done ? t.ok : t.text2);
         const bool file = icon("folder", "Show in Finder", t.text2), trash = !m.in_progress && icon("trash", "Move to Trash", t.text2);
         if (read || copies || file || trash) select(i);

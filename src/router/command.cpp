@@ -95,9 +95,9 @@ CommandResult router_command(CommandWords args, std::string folder, ReadParcel r
         const std::string_view a = args[i], value = i + 1 < args.size() ? args[i + 1] : "";
         if (a == "--save-rule") cli.save_rule = true;
         else if (a == "--dir" && ++i < args.size()) cli.state = State(std::string(value));
-        else if (a == "--host" && ++i < args.size()) cli.server.host = value;
+        else if (a == "--host" && ++i < args.size()) cli.server.host = lower_ascii(trim(value));
         else if (a == "--port" && ++i < args.size()) {
-            cli.server.port = parse_number<uint16_t>(value).value_or(0);
+            cli.server.port = parse_typed<uint16_t>(value).value_or(0);
             if (cli.server.port == 0) return cli.error("invalid --port (expected 1..=65535)", 2), cli.result;
         } else if (a.starts_with("--")) return cli.error(std::format("unknown option '{}'", a), 2), cli.result;
         else cli.args.push_back(a);

@@ -1,0 +1,28 @@
+{
+ "cex": {
+  "runs": [
+   {
+    "footprint_mb": 16.171944,
+    "peak_mb": 16.40132,
+    "threads": 6,
+    "start_cpu_ms": 155.07179166666666,
+    "cpu_ms_per_s": 0.03254999999999768,
+    "wakeups_per_s": 0.2
+   },
+   {
+    "footprint_mb": 16.188328,
+    "peak_mb": 16.56516,
+    "threads": 6,
+    "start_cpu_ms": 143.019125,
+    "cpu_ms_per_s": 0.03578333333333035,
+    "wakeups_per_s": 0.2
+   }
+  ],
+  "footprint_mb": 16.180135999999997,
+  "peak_mb": 16.48324,
+  "threads": 6.0,
+  "start_cpu_ms": 149.04545833333333,
+  "cpu_ms_per_s": 0.034166666666664014,
+  "wakeups_per_s": 0.2
+ }
+}

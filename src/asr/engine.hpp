@@ -46,6 +46,7 @@ struct SpokenWord {
 };
 struct Transcript {
     std::string             text;
+    std::string             language;  // "en". Empty if the options have a language, or if the model does not tell what it heard.
     std::vector<SpokenWord> words;
     double                  audio_ms = 0, load_ms = 0, run_ms = 0, encode_ms = 0, decode_ms = 0;
 };

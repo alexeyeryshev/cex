@@ -16,7 +16,7 @@ struct Icon {
     AppIcon          icon;
     std::string_view name;
 };
-constexpr Icon kIcons[] = { { AppIcon::ruby, "Ruby" }, { AppIcon::garnet, "Garnet" }, { AppIcon::capillary, "Capillary" }, { AppIcon::eclipse, "Eclipse" }, { AppIcon::classic, "Classic" } };
+constexpr Icon kIcons[] = { { AppIcon::grail, "Grail" }, { AppIcon::ruby, "Ruby" }, { AppIcon::garnet, "Garnet" }, { AppIcon::capillary, "Capillary" }, { AppIcon::eclipse, "Eclipse" }, { AppIcon::classic, "Classic" } };
 constexpr int  kIconCount = int(std::size(kIcons));
 
 struct ScopeRow {
@@ -25,9 +25,12 @@ struct ScopeRow {
 };
 constexpr ScopeRow  kScopes[]  = { { Scope::hex_pearl, "Hex Pearl", "A warm grid of pearl dots" }, { Scope::silk_braid, "Silk Braid", "Two soft braided ribbons" }, { Scope::horizon_line, "Horizon Line", "A single fine line" } };
 constexpr HudMotion kMotions[] = { HudMotion::glass_sonar, HudMotion::glass_melt, HudMotion::quiet };
-constexpr Rim       kRims[]    = { Rim::sanguine, Rim::pearl, Rim::prism };
+constexpr Rim       kRims[]    = { Rim::grail, Rim::sanguine, Rim::pearl, Rim::prism };
 
-// The command line offers more values than the page. The page shows the first choice for them.
+// The command line offers more rims than the page, so the page shows the nearest one.
+constexpr Rim shown_rim(Rim r) { return r == Rim::split ? Rim::prism : r == Rim::garnet || r == Rim::flare ? Rim::sanguine : r; }
+
+// The page shows the first choice for a value that it does not offer.
 template <class T, size_t N> int place_of(const T & value, const T (&choices)[N]) {
     const auto at = std::ranges::find(choices, value);
     return at == std::end(choices) ? 0 : int(at - choices);
@@ -65,7 +68,7 @@ struct AppearancePane::Open {
     hud::Indicator                 pill;
     float                          clock = kOpening - kSettle / 60.f, away = 0, room = 0;  // `room` is the largest width of the pill.
     bool                           works = false;  // The stage shows the processing.
-    std::vector<Rect>              moving;         // The parts of the page that move and that the user sees.
+    std::vector<Rect>              moving;         // The parts of the page that move now, because the user sees them.
     size_t                         frame = 0;
     std::optional<double>          before;         // The time of the last frame,
     float                          tick = 0;       // and the seconds from the frame before it.
@@ -110,7 +113,8 @@ std::vector<Findable> AppearancePane::findable() const {
         { .title = "App Icon", .symbol = "app.dashed", .keywords = "dock menu bar" },
         { .title = "Live Words", .symbol = "captions.bubble", .keywords = "preview caption" },
         { .title = "Pill position", .symbol = "rectangle.bottomthird.inset.filled", .keywords = "auto bottom top notch" },
-        { .title = "Rim", .symbol = "sun.max", .keywords = "sanguine garnet flare pearl prism split crimson blood red glow" },
+        { .title = "Rim", .symbol = "sun.max", .keywords = "grail gold holy sanguine garnet flare pearl prism split crimson blood red glow" },
+        { .title = "Theme", .symbol = "paintpalette", .keywords = "holy grail gold standard blood red skin color" },
     };
 }
 
@@ -142,25 +146,26 @@ void AppearancePane::step(float dt) {
 }
 
 void AppearancePane::stage(Column & c) {
-    constexpr Color kTop = rgb(0x0e0f13), kBottom = rgb(0x090a0d);
     constexpr float kLine = 0.75f;
     Ui &        ui   = c.ui;
+    const bool  holy = ui.theme().skin == Skin::holy;
+    const Color top  = rgb(holy ? 0x130d07 : 0x0e0f13), bottom = rgb(holy ? 0x0a0603 : 0x090a0d);
     Canvas &    cv   = ui.canvas();
     Open &      o    = *open_;
     const Style now  = style();
     const Rect  r    = c.next(now == Style::waveform ? 152 : 128);
-    const Theme dark = make_theme(true, false);
+    const Theme dark = make_theme(true, ui.theme().skin);
     o.room           = std::max(r.w - 48, hud::Words::kHeight);
     if (now != Style::off) o.moving.push_back(r);
     cv.border(r, { ui.theme().card_rim, kLine }, size::card_radius);
     {
         const auto inside = cv.clip(r.inset(kLine), size::card_radius - kLine);
-        if (now == Style::off || !o.renderer || !cv.shows(r)) cv.fill(r, Gradient{ kTop, kBottom });
+        if (now == Style::off || !o.renderer || !cv.shows(r)) cv.fill(r, Gradient{ top, bottom });
         else {
             hud::Sketch s;
             const float y = now == Style::words ? 64 : 56;
-            s.gradient({ 0, 0, r.w, r.h }, hud::ink(kTop), hud::ink(kBottom));
-            s.glow({ r.w / 2, y }, std::min(r.w * 0.44f, 270.f), 60, mode() == hud::Mode::processing ? hud::ink(0x94b8ee, 0.036f * 0.45f) : hud::ink(0xf2f7ff, 0.09f * 0.16f), 0.46f);
+            s.gradient({ 0, 0, r.w, r.h }, hud::ink(top), hud::ink(bottom));
+            s.glow({ r.w / 2, y }, std::min(r.w * 0.44f, 270.f), 60, mode() == hud::Mode::processing ? hud::ink(holy ? 0xeec890 : 0x94b8ee, 0.036f * 0.45f) : hud::ink(holy ? 0xfff0d6 : 0xf2f7ff, 0.09f * 0.16f), 0.46f);
             s.alpha = o.pill.alpha();
             o.pill.draw(s);
             cv.image(on_pixels(r, cv.scale()), o.renderer->picture(s, r.size(), cv.scale()), 0, Fit::stretch);
@@ -196,8 +201,7 @@ void AppearancePane::pill(Card & c) {
     if (now == Style::off) return;
     if (const auto i = c.choice({ "rectangle.bottomthird.inset.filled", "Position" }, { "Auto", "Bottom", "Top", "Notch" }, int(s.anchor))) change(c.ui, [&](Settings & x) { x.anchor = HudAnchor(*i); });
     if (now == Style::words) {
-        const Rim shown = s.live_words_rim == Rim::split ? Rim::prism : s.live_words_rim;
-        if (const auto i = c.choice({ "sun.max", "Rim" }, { "Sanguine", "Pearl", "Prism" }, place_of(shown, kRims))) change(c.ui, [&](Settings & x) { x.live_words_rim = kRims[*i]; });
+        if (const auto i = c.choice({ "sun.max", "Rim" }, { "Grail", "Sanguine", "Pearl", "Prism" }, place_of(shown_rim(s.live_words_rim), kRims))) change(c.ui, [&](Settings & x) { x.live_words_rim = kRims[*i]; });
         return;
     }
     if (const auto i = c.choice({ "arrow.up.and.down", "Pill height" }, { "26", "28", "30" }, (s.hud_height - 26) / 2)) change(c.ui, [&](Settings & x) { x.hud_height = 26 + 2 * *i; });
@@ -281,7 +285,7 @@ void AppearancePane::icons(Column & c) {
     const Point center{ r.center().x, r.y + 122 };
     (void) ui.lit(r, "App Icon");  // Scrolls here for the icon in the sidebar and for the quick find.
     plate(ui, center);
-    cv.text({ r.x, center.y + 128, r.w, 20 }, kIcons[chosen].name, { .size = size::title, .weight = Weight::semibold }, t.text, Align::center);
+    ui.title({ r.x, center.y + 128, r.w, 20 }, kIcons[chosen].name, { .align = Align::center });
 
     const float side = std::min(r.w, 544.f) / 2;
     for (const int by : { -1, 1 }) {
@@ -330,7 +334,7 @@ void AppearancePane::draw(Ui & ui, Rect page) {
         c.section("Window");
         c.card([&](Card & card) {
             card.row_height = 44;
-            if (const auto i = card.choice({ "paintpalette", "Theme" }, { "Standard", "Blood" }, int(settings_->theme))) change(ui, [&](Settings & x) { x.theme = Skin(*i); });
+            if (const auto i = card.choice({ "paintpalette", "Theme" }, { "Holy", "Standard", "Blood" }, int(settings_->theme))) change(ui, [&](Settings & x) { x.theme = Skin(*i); });
             if (const auto i = card.choice({ "circle.lefthalf.filled", "Color mode" }, { "Dark", "Light", "System" }, int(settings_->appearance))) change(ui, [&](Settings & x) { x.appearance = Appearance(*i); });
         });
         icons(c);
@@ -338,7 +342,8 @@ void AppearancePane::draw(Ui & ui, Rect page) {
     if (scroll.offset > 0) ui.canvas().fill({ view.x + 1, view.y + 0.5f, view.w - 2, 12 }, Gradient{ ui.theme().page, fade(ui.theme().page, 0) });
 
     if (ui.handling()) return;
-    std::erase_if(o.moving, [&](const Rect & r) { return !r.touches(view); });
+    // While another window is active, the pill rests as it is.
+    std::erase_if(o.moving, [&](const Rect & r) { return !ui.key_window() || !r.touches(view); });
     if (!ui.drawing()) {
         const double now = ui.time();
         if (!o.before)

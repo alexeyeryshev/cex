@@ -2,69 +2,103 @@
  "rust": {
   "runs": [
    {
-    "footprint_mb": 35.390448,
-    "peak_mb": 128.271344,
-    "threads": 29,
-    "start_cpu_ms": 167.98225,
-    "cpu_ms_per_s": 4.404083333333335,
-    "wakeups_per_s": 18.8
+    "footprint_mb": 36.242488,
+    "peak_mb": 129.107,
+    "threads": 28,
+    "start_cpu_ms": 217.377375,
+    "cpu_ms_per_s": 1.7963250000000017,
+    "wakeups_per_s": 19.4
    },
    {
-    "footprint_mb": 35.374088,
-    "peak_mb": 128.386056,
+    "footprint_mb": 35.914808,
+    "peak_mb": 128.77932,
     "threads": 28,
-    "start_cpu_ms": 195.64104166666667,
-    "cpu_ms_per_s": 4.379616666666669,
-    "wakeups_per_s": 18.4
+    "start_cpu_ms": 189.50129166666665,
+    "cpu_ms_per_s": 1.799033333333341,
+    "wakeups_per_s": 19.0
    },
    {
-    "footprint_mb": 35.17748,
-    "peak_mb": 128.009224,
+    "footprint_mb": 35.996728,
+    "peak_mb": 128.828472,
     "threads": 28,
-    "start_cpu_ms": 183.73754166666666,
-    "cpu_ms_per_s": 4.506450000000001,
-    "wakeups_per_s": 18.8
+    "start_cpu_ms": 188.70566666666664,
+    "cpu_ms_per_s": 1.8677416666666715,
+    "wakeups_per_s": 19.0
    }
   ],
-  "footprint_mb": 35.374088,
-  "peak_mb": 128.271344,
+  "footprint_mb": 35.996728,
+  "peak_mb": 128.828472,
   "threads": 28,
-  "start_cpu_ms": 183.73754166666666,
-  "cpu_ms_per_s": 4.404083333333335,
-  "wakeups_per_s": 18.8
+  "start_cpu_ms": 189.50129166666665,
+  "cpu_ms_per_s": 1.799033333333341,
+  "wakeups_per_s": 19.0
+ },
+ "blood": {
+  "runs": [
+   {
+    "footprint_mb": 23.004144,
+    "peak_mb": 23.446512,
+    "threads": 10,
+    "start_cpu_ms": 177.30695833333334,
+    "cpu_ms_per_s": 0.27802500000000235,
+    "wakeups_per_s": 1.6
+   },
+   {
+    "footprint_mb": 22.774768,
+    "peak_mb": 23.23352,
+    "threads": 10,
+    "start_cpu_ms": 165.612125,
+    "cpu_ms_per_s": 0.2769833333333338,
+    "wakeups_per_s": 1.6
+   },
+   {
+    "footprint_mb": 22.742,
+    "peak_mb": 23.167984,
+    "threads": 10,
+    "start_cpu_ms": 164.729125,
+    "cpu_ms_per_s": 0.2471083333333297,
+    "wakeups_per_s": 1.6
+   }
+  ],
+  "footprint_mb": 22.774768,
+  "peak_mb": 23.23352,
+  "threads": 10,
+  "start_cpu_ms": 165.612125,
+  "cpu_ms_per_s": 0.2769833333333338,
+  "wakeups_per_s": 1.6
  },
  "cex": {
   "runs": [
    {
-    "footprint_mb": 14.123704,
-    "peak_mb": 14.320312,
+    "footprint_mb": 18.973608,
+    "peak_mb": 19.940264,
     "threads": 6,
-    "start_cpu_ms": 110.02941666666668,
-    "cpu_ms_per_s": 0.06971666666666465,
+    "start_cpu_ms": 137.112125,
+    "cpu_ms_per_s": 0.03543333333333294,
     "wakeups_per_s": 0.2
    },
    {
-    "footprint_mb": 13.87792,
-    "peak_mb": 14.074528,
+    "footprint_mb": 18.85892,
+    "peak_mb": 19.84196,
     "threads": 6,
-    "start_cpu_ms": 101.08675,
-    "cpu_ms_per_s": 0.05326666666666711,
+    "start_cpu_ms": 137.013125,
+    "cpu_ms_per_s": 0.032850000000001954,
     "wakeups_per_s": 0.2
    },
    {
-    "footprint_mb": 14.172856,
-    "peak_mb": 14.385848,
+    "footprint_mb": 18.777,
+    "peak_mb": 19.858344,
     "threads": 6,
-    "start_cpu_ms": 97.50879166666667,
-    "cpu_ms_per_s": 0.043425000000002004,
+    "start_cpu_ms": 145.38304166666666,
+    "cpu_ms_per_s": 0.03370833333333963,
     "wakeups_per_s": 0.2
    }
   ],
-  "footprint_mb": 14.123704,
-  "peak_mb": 14.320312,
+  "footprint_mb": 18.85892,
+  "peak_mb": 19.858344,
   "threads": 6,
-  "start_cpu_ms": 101.08675,
-  "cpu_ms_per_s": 0.05326666666666711,
+  "start_cpu_ms": 137.112125,
+  "cpu_ms_per_s": 0.03370833333333963,
   "wakeups_per_s": 0.2
  }
 }

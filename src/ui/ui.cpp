@@ -127,7 +127,8 @@ Touch Ui::touch(Rect r, const TouchOptions & o, Here here) {
             took_event_ = true;
         }
         if (event_.kind == activate && event_.target == me) t.clicked = took_event_ = true;
-        if (inside && (!active_ || active_ == me)) {
+        // As for a click, the first control under the pointer gets it: a button before its row.
+        if (inside && !hovered_ && (!active_ || active_ == me)) {
             hovered_ = me;
             hovered_area_ = r;
             cursor_  = o.cursor;
@@ -177,7 +178,7 @@ void Ui::glass(Rect r, const Glass & g, const Fn<void()> & body, Here here) {
     Canvas         none(nullptr, {}, canvas_->scale());
     Canvas * const before = canvas_;
     if (pass_ == Pass::draw && real_glass_) canvas_ = pane_ == me ? pane_canvas_ : &none;
-    else if (g.flat) canvas_->box(r, *g.flat, { glass::ink(g.dark, g.dark ? 0.14f : 0.11f), 0.5f }, g.radius);
+    else if (g.flat) canvas_->box(r, *g.flat, { g.edge ? glass::ink(g.dark, g.dark ? 0.14f : 0.11f) : kClear, 0.5f }, g.radius);
     else glass::sheet(*canvas_, r, g.radius, g.dark);
     overlay(r, body);
     canvas_ = before;
@@ -275,7 +276,7 @@ bool Ui::button(Rect r, std::string_view label, const ButtonOptions & o, Here he
         if (t.press) fill = o.tone == Tone::plain ? theme_.button_press : theme_.dark ? mix(base, theme_.key_edge, 0.25f) : mix(base, theme_.text, 0.18f);
         else if (t.hover) fill = o.tone == Tone::plain ? theme_.button_hover : mix(base, theme_.dark ? theme_.knob : theme_.text, 0.08f);
         canvas_->box(r, fill, { filled ? mix(fill, theme_.knob, 0.12f) : theme_.card_rim }, size::control_radius);
-        const Color ink = fade(filled ? theme_.knob : theme_.text, o.enabled ? 1 : 0.45f);
+        const Color ink = fade(o.tone == Tone::accent ? theme_.accent_text : filled ? theme_.knob : theme_.text, o.enabled ? 1 : 0.45f);
         const Font  font{ .size = size::control, .weight = Weight::medium };
         if (label.empty()) {
             canvas_->symbol(r, o.symbol, 9.5f, ink, Weight::medium);
@@ -355,7 +356,7 @@ void Ui::radio(Point c, bool on, const Touch & t, Here here) {
     const float k = std::clamp(animate(on, 30, here), 0.f, 1.f);
     const Color ring = t.press ? mix(theme_.switch_off, theme_.text, 0.45f) : t.hover ? mix(theme_.switch_off, theme_.text2, 0.35f) : theme_.switch_off;
     canvas_->box({ c.x - 8, c.y - 8, 16, 16 }, mix(theme_.well, theme_.accent, k), { mix(ring, theme_.accent, k) }, 8);
-    if (const float d = 3 + 3 * k; k > 0.01f) canvas_->fill({ c.x - d / 2, c.y - d / 2, d, d }, fade(theme_.knob, k), d / 2);
+    if (const float d = 3 + 3 * k; k > 0.01f) canvas_->fill({ c.x - d / 2, c.y - d / 2, d, d }, fade(theme_.accent_text, k), d / 2);
 }
 FieldResult Ui::text_field(Rect r, std::string & text, const FieldOptions & o, Here here) {
     FieldResult out;
@@ -409,6 +410,20 @@ void Ui::menu(Point at, std::vector<MenuItem> items) {
 
 // --- Parts of the look ------------------------------------------------------------------------------------------
 
+Font Ui::title_font(float size) const {
+    if (theme_.skin == Skin::holy) return { .size = size * 1.1f, .cinzel = true };
+    return { .size = size, .weight = Weight::semibold };
+}
+float Ui::title_width(std::string_view text) const { return std::ceil(text_width(text, title_font(size::title))) + 15; }
+void  Ui::title(Rect box, std::string_view text, const TitleOptions & o) {
+    Font font = title_font(o.size);
+    if (const float w = text_width(text, font); w > box.w) font.size *= std::max(box.w / w, 0.8f);  // The capitals are wide.
+    if (theme_.skin != Skin::holy) return canvas_->text(box, text, font, o.quiet ? theme_.text2 : theme_.text, o.align);
+    if (o.quiet) return canvas_->text(box, text, font, mix(theme_.text2, theme_.accent_ink, 0.45f), o.align);
+    const auto [top, bottom] = title_gold(theme_.dark);
+    canvas_->text(box, text, font, Gradient{ top, bottom }, o.align);
+}
+
 void Ui::card(Rect r, float radius) { canvas_->box(r, theme_.card, { theme_.card_rim, 0.75f }, radius); }
 void Ui::hover_pill(Rect row, const Touch & t, float radius) {
     if (t.hover || t.press) canvas_->fill(row.inset(4), t.press ? mix(theme_.row_hover, theme_.button_press, 0.5f) : theme_.row_hover, radius);
@@ -429,7 +444,7 @@ void Ui::empty_state(Rect area, std::string_view symbol, std::string_view title,
     const Rect  badge{ area.center().x - 24, cy - 64, 48, 48 };
     canvas_->box(badge, theme_.card, { theme_.card_rim }, 12);
     canvas_->symbol(badge.inset(13), symbol, 19, theme_.text2);
-    canvas_->text({ area.x + 20, cy, area.w - 40, 20 }, title, { .size = size::headline, .weight = Weight::semibold }, theme_.text, Align::center);
+    this->title({ area.x + 20, cy, area.w - 40, 20 }, title, { .size = size::headline, .align = Align::center });
     canvas_->text({ area.x + 20, cy + 24, area.w - 40, 16 }, detail, { .size = size::sub }, theme_.text2, Align::center);
 }
 namespace {

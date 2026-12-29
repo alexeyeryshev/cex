@@ -101,7 +101,7 @@ void skip_lead_in(Words & w) {
 std::string phrase_key(std::string_view text) {
     text = trim(text);
     while (!text.empty() && std::string_view(".?!,").contains(text.back())) text.remove_suffix(1);
-    return lower_ascii(text);
+    return lower(text);
 }
 
 Intent intent_of(Mode mode, std::string_view text) {
@@ -167,7 +167,7 @@ Intent Lexicon::command(Mode mode, std::string_view phrase) const {
 std::vector<Intent> Lexicon::plan(Mode mode, std::string_view text, bool continuation) const {
     if (const Intent single = intent_of(mode, text)) return { single };
     if ((mode != Mode::board && mode != Mode::opencode) || text.size() > kMaxText) return {};
-    std::string clean = lower_ascii(text);
+    std::string clean = lower(text);
     for (const std::string_view mark : { ",", ".", "!", "?", ":", ";", "–", "—" }) clean = replace_all(clean, mark, " ");
     const auto words = split_words(clean);
     Words      w{ words };

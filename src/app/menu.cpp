@@ -9,7 +9,7 @@ namespace cex {
 Activity App::activity() const {
     using State = RecordingSession::State;
     const State state = recording_.state();
-    Activity    a{ .dictation = Activity::Dictation(dictation_.status().phase), .busy_meeting = meetings_.current() != nullptr, .call = calls_.offer() != nullptr };
+    Activity    a{ .dictation = Activity::Dictation(dictation_.status().phase), .busy_meeting = meetings_.current() != nullptr, .call = calls_.offer() != nullptr, .warning = text_of(calls_.silence()) };
     if (state == State::recording || state == State::paused) a.movie = recording_.elapsed();
     if (annotate_.phase() == Annotate::Phase::recording) a.movie = std::chrono::milliseconds(annotate_.elapsed());
     if (meetings_.recording()) a.meeting = std::chrono::milliseconds(now_ms() - meetings_.current()->created_at_ms);
@@ -29,13 +29,13 @@ MenuState App::menu_state() {
                            .update          = update.menu,
                            .can_update      = !update.button.empty() };
     for (const Model & i : models_.installed()) m.models.push_back({ i.path, i.name, &i == model });
-    for (const InputDevice & d : microphone_.devices()) m.microphones.push_back({ d.uid, d.name, d.uid == settings_->mic_uid });
+    for (const InputDevice & d : microphone_.inputs().devices) m.microphones.push_back({ d.uid, d.name, d.uid == settings_->mic_uid });
     if (const auto history = history_.open())
         history->search("", [&](const Entry & e) {
             if (!trim(e.text).empty()) m.transcripts.emplace_back(e.text);
             return m.transcripts.size() < 5;
         });
-    for (const CalendarEvent & e : calls_.upcoming()) m.events.push_back({ e.title, start_label(e.start_ms, now_ms()), call_link(e) });
+    for (const CalendarEvent & e : calls_.upcoming()) m.events.push_back({ e.title, start_label(e.start_ms, now_ms()), e.link });
     for (const Capture & c : captures_.store.list() | std::views::take(3)) m.captures.push_back({ c.path, c.detail, c.modified_ms, c.kind == CaptureKind::recording });
     return m;
 }
@@ -51,7 +51,11 @@ MenuActions App::menu_actions() {
              .toggle_pause     = [this] { editor_.toggle_pause(); },
              .press_update     = [this] { updater_.press(); },
              .quit             = [this] { process_.quit(); },
+             .record_meeting   = [this] {
+                 if (!calls_.record()) open_window(Tab::meetings);
+             },
              .stop_meeting     = [this] { (void)meetings_.stop(); },
+             .copy_meeting     = [this] { start(calls_.copy_last()); },
              .stop_movie       = [this] { (void)(annotate_.finish() || recording_.stop()); },
              .capture_area     = capture(CaptureMode::area),
              .capture_window   = capture(CaptureMode::window),

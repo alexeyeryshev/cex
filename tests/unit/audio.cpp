@@ -48,6 +48,12 @@ TEST("audio files") {
     CHECK(read_audio(p) == a);
     spit(p, wav(16000, 1, pcm, "", 0xFFFFFFFF));  // A recorder that did not write the final size.
     CHECK(read_audio(p) == a);
+    std::string cut = wav(16000, 1, pcm);  // A recorder that stopped before it wrote the size of the file.
+    spit(p, cut.replace(4, 4, 4, '\0'));
+    CHECK(read_audio(p) == a);
+    auto pieces = AudioReader::open(p);
+    CHECK(pieces && pieces->size() == a->size() && pieces->rate() == 16'000 && pieces->channels() == 1 && !pieces->at_end());
+    CHECK(pieces && pieces->read(10'000)->size() == 10'000 && pieces->read(10'000)->size() == 6'000 && pieces->at_end());
     spit(p, wav(32000, 1, pcm));  // Another rate goes through AudioToolbox.
     const auto b = read_audio(p);
     CHECK(b && std::abs(static_cast<int>(b->size()) - 8000) < 40);
@@ -214,24 +220,117 @@ TEST("the converter to 16 kHz") {
         CHECK(joined == out);
     }
 }
-TEST("the voice gate") {
-    VoiceGate gate;
-    for (int i = 0; i < 100; ++i) gate.learn(0.0008f, 320);  // A quiet room.
-    const auto speech = [&](float rms) { return gate.add(rms, 320).speech; };
-    CHECK(!speech(0.0055f) && speech(0.009f) && speech(0.03f));
-    for (int i = 0; i < 20; ++i) (void) speech(0.12f);
-    CHECK(!speech(0.02f) && speech(0.034f));  // Sounds far below the voice are not speech.
-    gate.begin();
-    CHECK(speech(0.02f));                      // A new recording can be quieter.
-    CHECK(gate.add(0.002f, 320).quiet && !gate.add(0.006f, 320).quiet);
-    const auto silence = gate.add(0, 320);
-    CHECK(!silence.speech && !silence.quiet);
-    // A loud fan becomes the noise of the room, and the voice must be louder.
-    for (int i = 0; i < 200; ++i) gate.learn(0.012f, 320);
-    CHECK(gate.add(0.013f, 320).quiet && !speech(0.02f) && speech(0.03f));
+
+// Sounds for the rules. A voice has syllables: 240 ms of sound and 60 ms of the room.
+std::vector<float> noise(int ms, float volume) {
+    std::vector<float> out(ms_to_samples(ms));
+    for (float & v : out) v = uniform(-volume, volume);
+    return out;
+}
+std::vector<float> voice(int ms, double volume = 0.1) { return tone(200, 16'000, ms_to_samples(ms), volume); }
+std::vector<float> syllables(int ms, float room = 0.0005f) {
+    std::vector<float> out;
+    for (; ms > 0; ms -= 300) out.append_range(noise(60, room)), out.append_range(voice(240));
+    return out;
+}
+std::vector<float> join(std::initializer_list<std::vector<float>> parts, float gain = 1) {
+    std::vector<float> out;
+    for (const auto & p : parts) out.append_range(p);
+    for (float & v : out) v *= gain;
+    return out;
+}
+// The same voice through a loud microphone and through very quiet ones.
+constexpr float kMicrophones[] = { 1, 0.1f, 0.01f, 0.005f };
+
+TEST("levels") {
     CHECK(std::abs(level_of(std::vector<float>(100, 0.5f)).rms) < 1e-6f);  // A constant is not sound.
     const auto level = level_of(tone(100, 16'000, 1600));
     CHECK(std::abs(level.peak - 0.5f) < 1e-3f && std::abs(level.rms - 0.35355f) < 1e-3f);
+    // The rumble of a room counts less than a voice.
+    const auto loud = [](double hz) { return loudness_of(tone(hz, 16'000, 1600)); };
+    CHECK(std::abs(loud(1'000) + 9) < 0.5f && loud(200) > -11.5f && loud(50) < -18 && loud(20) < -25);
+    CHECK(loudness_of({}) == kNoSound && loudness_of(std::vector<float>(100)) == kNoSound && loudness_of(std::vector<float>(100, 0.5f)) == kNoSound);
+
+    Loudness l(100 * 320);
+    CHECK(l.empty() && l.room() == kNoSound && l.voice() == kNoSound);
+    l.add(kNoSound, 320);
+    CHECK(l.empty());  // The device starts.
+    for (int i = 0; i < 90; ++i) l.add(i % 2 ? -70 : -50, 320);
+    l.add(-5, 320), l.add(-100, 320);  // A click and a gap.
+    CHECK(l.room() == -70 && l.voice() == -50);
+    for (int i = 0; i < 20; ++i) l.add(kNoSound, 320);
+    CHECK(l.room() == kNoSound && l.voice() == -50);
+    for (int i = 0; i < 200; ++i) l.add(-30.4f, 160);
+    CHECK(l.room() == -41 && l.voice() == -30);  // Only the last seconds count. So loud a sound is not a room.
+    l.clear();
+    CHECK(l.empty());
+}
+TEST("the voice gate") {
+    for (const float gain : kMicrophones) {
+        VoiceGate  gate;
+        const auto flags = [&](const std::vector<float> & sound) {  // Of each 20 ms: speech, quiet, or something between.
+            std::string out;
+            for (size_t at = 0; at + 320 <= sound.size(); at += 320) {
+                auto pcm = std::vector(sound.begin() + static_cast<ptrdiff_t>(at), sound.begin() + static_cast<ptrdiff_t>(at) + 320);
+                for (float & v : pcm) v *= gain;
+                const auto f = gate.add(pcm);
+                out += f.speech ? 's' : f.quiet ? 'q' : '-';
+            }
+            return out;
+        };
+        CHECK_EQ(flags(std::vector<float>(1600)), "-----");  // The device starts.
+        CHECK_EQ(flags(noise(400, 0.002f)), std::string(20, 'q'));
+        CHECK_EQ(flags(voice(200)), "ssssssssss");
+        CHECK_EQ(flags(noise(100, 0.002f)), "qqqqq");
+        CHECK_EQ(flags(voice(60, 0.03)), "sss");      // A soft syllable.
+        CHECK_EQ(flags(voice(60, 0.01)), "---");      // The end of a word. Or somebody else speaks.
+        CHECK_EQ(flags(voice(60, 0.002)), "qqq");
+        CHECK_EQ(flags(std::vector<float>(960)), "qqq");  // A headset can remove the noise.
+        gate.begin();                                 // A new recording can be quieter.
+        CHECK_EQ(flags(noise(400, 0.002f)), std::string(20, 'q'));
+        CHECK_EQ(flags(voice(60, 0.01)), "sss");
+    }
+    // The noise of a fan is not a voice, and somebody who speaks from the start is not a fan.
+    VoiceGate  gate;
+    const auto speech = [&](const std::vector<float> & pcm) { return gate.add(pcm).speech; };
+    for (int i = 0; i < 100; ++i) (void) speech(noise(20, 0.01f));
+    CHECK(!speech(noise(20, 0.015f)) && speech(voice(20)));
+    gate.begin();
+    CHECK(speech(voice(20)) && speech(voice(20)));
+}
+TEST("a soft word is a pause, but it is not silence") {
+    for (const float gain : kMicrophones) {
+        VoiceGate  gate;
+        const auto flags = [&](const std::vector<float> & sound) {  // Of each 20 ms: silent, a pause with a soft sound, or loud.
+            std::string out;
+            for (size_t at = 0; at + 320 <= sound.size(); at += 320) {
+                auto pcm = std::vector(sound.begin() + static_cast<ptrdiff_t>(at), sound.begin() + static_cast<ptrdiff_t>(at) + 320);
+                for (float & v : pcm) v *= gain;
+                const auto f = gate.add(pcm);
+                out += f.silent ? '_' : f.quiet ? 'q' : '-';
+            }
+            return out;
+        };
+        CHECK(flags(noise(400, 0.002f)).ends_with("__________"));
+        CHECK_EQ(flags(voice(200)), "__--------");
+        CHECK_EQ(flags(noise(200, 0.002f)), "qq________");  // It needs 60 ms.
+        CHECK_EQ(flags(voice(200, 0.005)), "__qqqqqqqq");
+        CHECK_EQ(flags(noise(200, 0.002f)), "qq________");
+        CHECK_EQ(flags(voice(40)), "__");  // A click.
+        CHECK_EQ(flags(noise(100, 0.002f)), "_____");
+    }
+}
+TEST("the blocks of a listener") {
+    VoiceGate          gate;
+    BlockMaker         maker(48'000, gate);
+    std::vector<float> all;
+    std::vector<size_t> sizes;
+    const auto         in = tone(300, 48'000, 48'000);
+    for (size_t at = 0; at < in.size(); at += 1024)
+        maker.add(std::span(in).subspan(at, std::min<size_t>(1024, in.size() - at)), [&](const AudioBlock & b) { all.append_range(b.original), sizes.push_back(b.pcm.size()); });
+    CHECK(all == in && std::ranges::max(sizes) < 640);
+    // Shorter blocks would have levels that jump with each period of a deep voice.
+    CHECK(std::ranges::count_if(sizes, [](size_t n) { return n < 320; }) <= 2);
 }
 TEST("the tape between the threads") {
     constexpr uint64_t kAll = 400'000;
@@ -290,51 +389,76 @@ TEST("the channels of a device") {
 }
 
 TEST("speech and pauses") {
-    const auto noise = [](int ms, float volume) {
-        std::vector<float> out(ms_to_samples(ms));
-        for (float & v : out) v = uniform(-volume, volume);
-        return out;
-    };
-    const auto join = [](std::initializer_list<std::vector<float>> parts) {
-        std::vector<float> out;
-        for (const auto & p : parts) out.append_range(p);
-        return out;
-    };
-    const auto voice = [](int ms) { return tone(200, 16'000, ms_to_samples(ms), 0.1); };
-    CHECK(!has_speech({}) && !has_speech(noise(2000, 0.002f)) && !has_speech(voice(40)) && !has_speech(std::vector<float>(16'000, 0.5f)));
-    CHECK(!has_speech(join({ noise(500, 0.001f), voice(40), noise(500, 0.001f), voice(40), noise(500, 0.001f) })));  // Key clicks.
-    const auto word  = join({ noise(400, 0.001f), voice(300), noise(400, 0.001f) });
-    const auto range = speech_range(word);
-    CHECK(has_speech(word) && range && range->begin == 6'400 && range->end == 11'200);
+    CHECK(!has_speech({}) && !has_speech(std::vector<float>(16'000, 0.5f)) && !has_speech(voice(40)));
+    for (const float gain : kMicrophones) {
+        const auto is_speech = [&](std::initializer_list<std::vector<float>> parts) { return has_speech(join(parts, gain)); };
+        const auto room      = [](int ms) { return noise(ms, 0.001f); };
+        CHECK(!is_speech({ room(2'000) }) && !is_speech({ room(500), voice(40), room(500), voice(40), room(500) }));  // Key clicks.
+        CHECK(is_speech({ room(400), voice(300), room(400) }) && is_speech({ room(400), voice(300, 0.03), room(400) }));
+        const auto range = speech_range(join({ room(400), voice(300), room(400) }, gain));
+        CHECK(range && range->begin == 6'400 && range->end == 11'200);
 
-    const auto long_audio = join({ voice(38'000), noise(400, 0.001f), voice(20'000) });
+        // After a pause, a soft sound can be the next word. The room is known from the time before.
+        const float level  = loudness_of(join({ room(1'000) }, gain));
+        const auto  silent = [&](std::initializer_list<std::vector<float>> parts) { return is_silent(join(parts, gain), level); };
+        CHECK(is_silent({}, level) && silent({ room(3'000) }) && silent({ room(300), voice(10), room(300) }));
+        CHECK(!silent({ room(300), voice(40, 0.004), room(300) }) && !silent({ voice(40), room(20) }) && !silent({ room(100), voice(30) }));
+        // The last words are often very soft: here 6 dB above the room.
+        const auto soft = [&](int ms) { return noise(ms, 0.002f); };
+        CHECK(!silent({ room(300), soft(200), room(300) }) && !silent({ room(60), soft(100) }) && !silent({ soft(160) }) && !silent({ room(2'000), soft(240), room(20) }));
+        CHECK(silent({ soft(80) }));  // No word is so short.
+        // Somebody who spoke without a pause hides the room.
+        CHECK(!is_silent(join({ voice(40, 0.01), room(60) }, gain), loudness_of(voice(100, 0.01 * gain))));
+    }
+
+    // The cuts are in the quiet places, and no part is short.
+    const auto long_audio = join({ voice(38'000), noise(400, 0.001f), voice(30'000), noise(400, 0.001f), voice(20'000) });
     const auto parts      = split_audio(long_audio, 40 * 16'000);
-    CHECK(parts.size() == 2 && parts[0].size() + parts[1].size() == long_audio.size() && parts[0].size() > 38'000 * 16 && parts[0].size() < 38'400 * 16);
+    CHECK(parts.size() == 3 && parts[0].size() + parts[1].size() + parts[2].size() == long_audio.size() && parts[0].size() > 38'000 * 16 && parts[0].size() < 38'400 * 16);
+    CHECK(parts[1].size() > 22'000 * 16 && parts[2].size() > 22'000 * 16);
     CHECK(split_audio(voice(1000), 0).size() == 1 && split_audio({}, 0).empty() && split_audio(voice(100'000), 40 * 16'000).size() == 3);
+    for (const auto part : split_audio(voice(40'100), 40 * 16'000)) CHECK(part.size() > 17'000 * 16);
 
-    // The cutter follows the noise, so this voice has syllables.
-    const auto syllables = [&](int ms) {
-        std::vector<float> out;
-        for (; ms > 0; ms -= 300) out.append_range(join({ noise(60, 0.0005f), voice(240) }));
-        return out;
+    // Each length in seconds: a part, a pause, a part, and so on. Returns the cuts in seconds, or nothing if they depend on the microphone.
+    const auto cuts = [](const PauseCutter::Rules & rules, std::initializer_list<double> lengths) {
+        std::vector<float> audio;
+        bool               speaks = true;
+        for (const double length : lengths) audio.append_range(std::exchange(speaks, !speaks) ? syllables(static_cast<int>(length * 1000)) : noise(static_cast<int>(length * 1000), 0.0005f));
+        std::vector<std::vector<double>> all;
+        for (const float gain : kMicrophones) {
+            PauseCutter cutter(rules);
+            const auto  pcm = join({ audio }, gain);
+            auto &      out = all.emplace_back();
+            for (size_t at = 0; at < pcm.size(); at += 777)
+                for (const size_t cut : cutter.add(std::span(pcm).subspan(at, std::min<size_t>(777, pcm.size() - at)))) out.push_back(static_cast<double>(cut) / 16'000);
+        }
+        for (const auto & c : all) CHECK(c == all[0]);
+        return all[0];
     };
-    const auto cuts = [&](const PauseCutter::Rules & rules, const std::vector<float> & audio) {
-        PauseCutter         cutter(rules);
-        std::vector<size_t> out;
-        for (size_t at = 0; at < audio.size(); at += 777) out.append_range(cutter.add(std::span(audio).subspan(at, std::min<size_t>(777, audio.size() - at))));
-        return out;
-    };
-    const auto pause = noise(700, 0.0005f), short_pause = noise(500, 0.0005f), breath = noise(240, 0.0005f);
-    CHECK(cuts(PauseCutter::kDictation, join({ syllables(5'000), pause, syllables(5'000) })).empty());  // Too short for a cut.
-    const auto two = cuts(PauseCutter::kDictation, join({ syllables(12'000), pause, syllables(12'000), pause, syllables(1'000) }));
-    CHECK(two.size() == 2 && two[0] > ms_to_samples(12'200) && two[0] < ms_to_samples(12'500) && two[1] > ms_to_samples(24'900) && two[1] < ms_to_samples(25'300));
-    CHECK(cuts(PauseCutter::kDictation, join({ syllables(12'000), short_pause, syllables(3'000) })).empty());
-    CHECK(cuts(PauseCutter::kDictation, join({ syllables(19'000), short_pause, syllables(3'000) })).size() == 1);  // The longer the part, the shorter the pause.
-    CHECK(cuts(PauseCutter::kDictation, join({ syllables(19'000), breath, syllables(3'000) })).empty());
-    CHECK(cuts(PauseCutter::kDictation, join({ syllables(24'000), breath, syllables(3'000) })).size() == 1);
-    CHECK(cuts(PauseCutter::kDictation, noise(60'000, 0.0005f)).empty() && cuts(PauseCutter::kMeeting, join({ syllables(3'000), pause })) == std::vector{ ms_to_samples(3'300) });
-    CHECK(cuts(PauseCutter::kMeeting, join({ syllables(7'200), short_pause, syllables(300) })).empty());  // A meeting has a step at 8 seconds.
-    CHECK(cuts(PauseCutter::kMeeting, join({ syllables(7'800), short_pause })) == std::vector{ ms_to_samples(8'040) });
+    constexpr double kPause = 0.7, kShort = 0.5, kBreath = 0.24;
+    const auto &     dictation = PauseCutter::kDictation, &meeting = PauseCutter::kMeeting;
+    CHECK(cuts(dictation, { 5, kPause, 5 }).empty());  // Too short for a cut.
+    const auto two = cuts(dictation, { 12, kPause, 12, kPause, 1 });
+    CHECK(two.size() == 2 && two[0] > 12.02 && two[0] < 12.7 && two[1] > 24.72 && two[1] < 25.4);
+    CHECK(cuts(dictation, { 12, kShort, 3 }).empty());
+    CHECK(cuts(dictation, { 19, kShort, 3 }).size() == 1);  // The longer the part, the shorter the pause.
+    CHECK(cuts(dictation, { 19, kBreath, 3 }).empty());
+    CHECK(cuts(dictation, { 24, kBreath, 3 }).size() == 1);
+    CHECK(cuts(dictation, { 0, 60 }).empty());
+    const auto only = [&](double least, double most, std::vector<double> all) { return all.size() == 1 && all[0] > least && all[0] < most; };
+    CHECK(only(3.02, 3.6, cuts(meeting, { 3, kPause })));
+    CHECK(cuts(meeting, { 7.2, kShort, 0.3 }).empty());  // A meeting has a step at 8 seconds.
+    CHECK(only(7.82, 8.3, cuts(meeting, { 7.8, kShort })));
+
+    // The last word of a sentence can be too soft for the rules. A cut must not go through it.
+    for (const int before : { 120, 200, 280, 360 })
+        for (const float gain : kMicrophones) {
+            PauseCutter cutter(dictation);
+            const auto  room = [](int ms) { return noise(ms, 0.0005f); };
+            const auto  made = cutter.add(join({ syllables(12'600), room(before), voice(200, 0.0018), room(700), syllables(600) }, gain));
+            const auto  word = ms_to_samples(12'600 + before);
+            CHECK(made.size() == 1 && (made[0] + 320 < word || made[0] > word + ms_to_samples(220)));
+        }
 }
 
 static InputDevice device(std::string uid, bool bluetooth = false, bool built_in = false) { return { .uid = uid, .name = uid, .bluetooth = bluetooth, .built_in = built_in }; }
@@ -359,6 +483,13 @@ TEST("the choice of the microphone") {
     CHECK_EQ(pick({ { device("bi", false, true), device("usb") }, "bi" }, {}), "bi");
     for (const auto virtual_one : { "BlackHole 2ch", "hex microphone" }) CHECK_EQ(pick({ { device(virtual_one), device("bt", true) }, "bt" }, {}), "bt");
     CHECK_EQ(pick({}, {}), "-");
+
+    // A closed lid switches the built-in microphone off.
+    const auto lid = [](Inputs in) { return in.lid_closed = true, in; };
+    CHECK_EQ(pick(lid({ { device("bi", false, true), device("usb") }, "bi" }), {}), "usb");
+    CHECK_EQ(pick(lid(all), { .device = "bi" }), "usb");
+    CHECK_EQ(pick(lid(headset), { .device = "bi" }), "bt");
+    CHECK_EQ(pick(lid({ { device("bi", false, true) }, "bi" }), {}), "-");
 }
 
 // Devices that the test controls. The microphone calls them on its own thread.
@@ -503,6 +634,76 @@ TEST("a device that stops without a message") {
     const auto start = Clock::now();
     CHECK(run_until([&] { return t.opened().size() == 2; }, 6) && ms_since(start) > 1'400 && t.error.empty());
 }
+TEST("a device that stops while nobody records") {
+    MicrophoneTest t;
+    t.microphone->configure({ .keep_open = true });
+    CHECK(t.opens(1));
+    t.play(20);
+    CHECK(t.opens(1) && run_until([&] { return t.opened().size() == 2; }, 3));
+    CHECK(!run_until([&] { return t.opened().size() > 2; }, 1));  // The new one has more time for its first sound.
+}
+TEST("a device that gives only zeros while nobody records") {
+    MicrophoneTest t;
+    t.microphone->configure({ .keep_open = true });
+    CHECK(t.opens(1));
+    t.play(6000, 0);
+    CHECK(run_until([&] { return t.opened().size() == 2; }, 1.2) && t.opens(2));
+    t.play(6000, 0);  // It is a mute switch, so the next attempt comes later.
+    CHECK(!run_until([&] { return t.opened().size() > 2; }, 0.9));
+    t.play(5000, 0);
+    CHECK(run_until([&] { return t.opened().size() == 3; }, 1.2) && t.opens(3));
+    t.play(100);  // It has sound from its start, so the next zeros are a fault again.
+    CHECK(!run_until([&] { return t.opened().size() > 3; }, 0.9));
+    t.play(6000, 0);
+    CHECK(run_until([&] { return t.opened().size() == 4; }, 1.2) && t.error.empty());
+}
+TEST("a recording of only zeros") {
+    MicrophoneTest t;
+    t.microphone->configure({ .keep_open = true });
+    CHECK(t.opens(1));
+    t.play(200);
+    auto l = t.listen(100ms);
+    t.play(1200, 0);
+    l.reset();
+    CHECK(t.opens(2));  // The next recording gets a fresh device.
+    for (const int sound : { 300, 0 }) {
+        l = t.listen();
+        t.play(sound);  // Some sound, and a short press without a sound: the device stays.
+        t.play(sound ? 1200 : 300, 0);
+        l.reset();
+        CHECK(!run_until([&] { return t.opened().size() > 2; }, 0.05) && t.microphone->open());
+    }
+    MicrophoneTest headset;  // It starts slowly, so the next recording needs the device that runs.
+    headset.s->inputs = { { device("bt", true) }, "bt" };
+    headset.microphone->configure({ .keep_open = true });
+    l = headset.listen();
+    CHECK(headset.opens(1));
+    headset.play(2000, 0);
+    l.reset();
+    CHECK(!run_until([&] { return !headset.microphone->open(); }, 0.05));
+}
+TEST("the lid closes during a recording") {
+    MicrophoneTest t;
+    t.s->inputs  = { { device("bi", false, true), device("usb") }, "bi" };
+    const auto l = t.listen();
+    CHECK(t.opens(1) && t.opened().back() == "bi");
+    t.change({ t.s->inputs.devices, "bi", true });
+    CHECK(t.opens(2) && t.opened().back() == "usb");
+    t.play(100);
+    CHECK(run_until([&] { return t.blocks > 0; }) && t.error.empty());
+}
+TEST("the microphone of a headset does not stay open") {
+    MicrophoneTest t;
+    t.s->inputs = { { device("bt", true) }, "bt" };
+    t.microphone->configure({ .keep_open = true });
+    CHECK(!run_until([&] { return t.microphone->open(); }, 0.1) && t.error.empty());
+    auto l = t.listen();
+    CHECK(t.opens(1));
+    l.reset();
+    CHECK(!run_until([&] { return !t.microphone->open(); }, 0.1));  // The next recording can start fast.
+    l = t.listen();
+    CHECK(t.opened().size() == 1 && t.microphone->open());
+}
 TEST("a microphone that does not start") {
     MicrophoneTest t;
     t.s->inputs = { { device("bi", false, true), device("usb") }, "usb" };
@@ -517,7 +718,7 @@ TEST("a microphone that does not start") {
     CHECK(run_until([&] { return t.microphone->open(); }));  // It tries again after 250 ms.
     l.reset();
     t.change({});
-    CHECK(run_until([&] { return t.microphone->devices().empty(); }));
+    CHECK(run_until([&] { return t.microphone->inputs().devices.empty(); }));
     CHECK(!t.microphone->listen(0ms, [](const AudioBlock &) {}));
 }
 TEST("the list of the devices of this Mac") {

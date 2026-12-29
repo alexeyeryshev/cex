@@ -240,11 +240,11 @@ class Stripper {
     [[nodiscard]] bool at_parameters() const {
         return one_of(text(1), ")", "...") || one_of(after_first_name(), ":", ",", "?", "=") || (after_first_name() == ")" && text(token().pair + 1 - i_) == "=>");
     }
-    // `<A, B extends C = D>`
-    bool type_list() {
+    // `<A, B extends C = D>`. A value has no `=` here: `a < b, c = d > (e)` is two comparisons.
+    bool type_list(bool of_value = false) {
         for (++i_; !eat(">");) {
             while (is("const", "in", "out") && kind(1) == Kind::word) ++i_;
-            if (!type() || (eat("=") && !type()) || (!eat(",") && !is(">"))) return false;
+            if (!type() || (!of_value && eat("=") && !type()) || (!eat(",") && !is(">"))) return false;
         }
         return true;
     }
@@ -331,7 +331,7 @@ class Stripper {
                 if (token().new_line && start < i_ && (is("(", "[") || text().starts_with('`'))) return void(out_[tokens_[start].begin] = ';');
             } else if (typescript_ && is("<")) {
                 // `new Map<string, number>()`, or a comparison. The next token decides, as in TypeScript.
-                const bool types = type_list() && (token().new_line || is("(") || text().starts_with('`') || kind() == Kind::end ||
+                const bool types = type_list(true) && (token().new_line || is("(") || text().starts_with('`') || kind() == Kind::end ||
                                                    (kind() == Kind::mark && !is("[", "{", "!", "~", "+", "-", "<", ">")));
                 if (!types) return void(i_ = start);
                 remove(start);
@@ -585,7 +585,7 @@ class Stripper {
         if (is("with", "assert") && text(1) == "{") ++i_, skip_pair();
         return name.substr(1, name.size() - 2);
     }
-    std::string from() { return eat("from") ? module_name() : (error("expected 'from' in import statement"), ""); }
+    std::string from(std::string_view statement) { return eat("from") ? module_name() : (error(std::format("expected 'from' in {}", statement)), ""); }
     void add_import(std::string_view start, const std::string & module) {
         if (!std::ranges::contains(imports_, module)) imports_.push_back(module);
         header_ += std::format("{}__import({}); ", start, json::quote(module));
@@ -626,7 +626,7 @@ class Stripper {
             const bool values = names([&](const std::string & name, const std::string & local) { locals += std::format("{}: {}, ", name, local); });
             used              = used && (values || !locals.empty());
         }
-        const auto module = from();
+        const auto module = from("import statement");
         remove_statement(start);
         if (used && !all.empty()) add_import(std::format("const {} = ", all), module);
         if (used && (all.empty() || !locals.empty())) add_import(std::format("const {{ {}}} = ", locals), module);
@@ -636,7 +636,7 @@ class Stripper {
         if (is("=", "import")) return error("export = is not supported");
         const bool only_types = is("type") && one_of(text(1), "{", "*") && ++i_;
         const auto import     = [&] {  // Returns the name of a new variable for the other module.
-            const auto module = from();
+            const auto module = from(only_types ? "export type *" : "export *");
             const auto value  = std::format("__{}", ++values_);
             if (!only_types) add_import(std::format("const {} = ", value), module);
             return value;
@@ -652,7 +652,7 @@ class Stripper {
             std::vector<std::pair<std::string, std::string>> pairs;
             const bool        values = names([&](const std::string & name, const std::string & other) { pairs.emplace_back(name, other); });
             const std::string module = is("from") && values ? import() + "." : "";
-            if (is("from")) from();
+            if (eat("from")) module_name();
             remove_statement(start);
             // Without the types, a name can be missing here: `export { SomeInterface }`.
             for (const auto & [name, other] : pairs)

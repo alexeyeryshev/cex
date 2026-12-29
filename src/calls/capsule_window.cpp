@@ -75,10 +75,11 @@ bool CapsulePlace::step(float dt) {
 
 CapsuleWindow::CapsuleWindow(SettingsStore & settings, Calls & calls, Meetings & meetings)
     : settings_(settings), calls_(calls), capsule_([&calls](Capsule::Action a) { return calls.act(a).has_value(); }) {
+    capsule_.fade = [this](float alpha) { window_->set_alpha(alpha); };
     capsule_.drag = [this](Point distance) { pull(distance); };
     capsule_.drop = [this] { drop(); };
-    connections_  = { calls.changed.connect([this] { update(); }), meetings.level.connect([this](float level) {
-                         if (window_ && capsule_.hear(level)) window_->redraw();
+    connections_  = { calls.changed.connect([this] { update(); }), meetings.level.connect([this](float you, float call) {
+                         if (capsule_.hear(you, call)) window_->redraw();
                      }) };
     update();
 }
@@ -89,6 +90,7 @@ void CapsuleWindow::update() {
     if (content) {
         capsule_.still  = ui::reduce_motion();
         capsule_.corner = place_.corner = settings_->meeting_capsule_corner;
+        capsule_.prepare([this] { window_->redraw(); });
         capsule_.show(std::move(*content));
     } else {
         capsule_.hide();
@@ -101,7 +103,7 @@ void CapsuleWindow::update() {
         options.takes_keys         = false;
         options.hidden_in_captures = true;
         window_ = std::make_unique<ui::Window>(std::move(options), [this](ui::Ui & ui) { draw(ui); });
-        theme_  = ui::follow_theme(settings_, [this](const ui::Theme & t) { window_->set_theme(t); });
+        window_->set_alpha(0);
         window_->show(false);
     }
     window_->redraw();
@@ -114,9 +116,9 @@ void CapsuleWindow::draw(ui::Ui & ui) {
         // The Dock or a screen can change.
         if (!press_ && std::exchange(second_, int64_t(ui.time())) != int64_t(ui.time())) place_.screen = ui::screen_at(window_->frame().center());
         if (place_.step(std::min(static_cast<float>(ui.time() - std::exchange(time_, ui.time())), 1 / 30.f))) ui.frame_after(0ms);
-        // The window grows before the pill, and it shrinks after it.
-        const Size to = capsule_.size(), now = capsule_.size_now();
-        room_ = capsule_.moving() ? Size{ std::max({ room_.w, to.w, std::ceil(now.w) }), std::max({ room_.h, to.h, std::ceil(now.h) }) } : to;
+        // The window grows before the glass, and it shrinks after it.
+        const Size to = capsule_.size();
+        room_ = capsule_.moving() ? Size{ std::max(room_.w, to.w), std::max(room_.h, to.h) } : to;
     } else if (capsule_.gone() || frame() != window_->frame()) {
         on_main([this, alive = alive_.weak()] {  // A view must not move its window while it draws.
             if (!alive.expired()) place();
@@ -125,7 +127,7 @@ void CapsuleWindow::draw(ui::Ui & ui) {
 }
 
 void CapsuleWindow::place() {
-    if (capsule_.gone()) theme_ = {}, window_.reset(), place_ = {};
+    if (capsule_.gone()) window_.reset(), place_ = {};
     else if (window_) window_->set_frame(frame());
 }
 Rect CapsuleWindow::frame() const {
@@ -142,7 +144,7 @@ void CapsuleWindow::pull(Point distance) {
 }
 void CapsuleWindow::drop() {
     press_.reset();
-    place_.drop(capsule_.size_now(), ui::screens(), seconds(), capsule_.still);
+    place_.drop(capsule_.pill().size(), ui::screens(), seconds(), capsule_.still);
     capsule_.corner = place_.corner;
     settings_.update([this](Settings & s) { s.meeting_capsule_corner = place_.corner; });
     window_->redraw();

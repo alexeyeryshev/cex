@@ -3,7 +3,7 @@
 //
 //     cleanup.load(models.cleanup_folder());   // At the start of the app, if `settings.cleanup_enabled` is on.
 //     cleanup.warm();                          // At the start of a recording.
-//     if (wants_cleanup(settings, mode, model.file, text)) text = co_await cleanup.run(text, { mode.style, model.family }, stop);
+//     if (wants_cleanup(settings, mode, model.file, heard, text)) text = co_await cleanup.run(text, { mode.style, model.family }, stop);
 #pragma once
 #include "../base/async.hpp"
 #include "../base/signal.hpp"
@@ -13,7 +13,10 @@
 namespace cex {
 
 // The model knows only English. It does not get a text of numbers, because a number is correct as the user says it.
-bool wants_cleanup(const Settings & settings, const Mode & mode, std::string_view model_file, std::string_view text);
+// `heard` is `Transcript::language`. If neither the settings nor the model tell the language, macOS finds it in the text.
+bool wants_cleanup(const Settings & settings, const Mode & mode, std::string_view model_file, std::string_view heard, std::string_view text);
+// False if the text is too short to be sure.
+bool is_english(std::string_view text);
 
 class Cleanup : NoCopy {
   public:

@@ -103,7 +103,7 @@ struct Cli {
     // The place in the video for a time of the capture.
     void seek() {
         if (args.empty()) return error("expected <clock> [offset_ms]", 2);
-        const auto time = parse_clock(args[0]), offset = parse_number<int64_t>(arg(1, "0"));
+        const auto time = parse_clock(args[0]), offset = parse_typed<int64_t>(arg(1, "0"));
         if (!time) return error("invalid clock", 2);
         if (!offset) return void(result.code = 2);
         const int64_t at = std::max<int64_t>(0, *time - *offset);
@@ -131,7 +131,7 @@ CommandResult annotate_command(CommandWords args, std::string root) {
         if (a == "--apply") cli.apply = true;
         else if (a == "--dir" && ++i < args.size()) cli.root = value;
         else if ((a == "--media-days" || a == "--bundle-days") && ++i < args.size()) {
-            const auto days = parse_number<int64_t>(value);
+            const auto days = parse_typed<int64_t>(value);
             if (!days || *days < 0) return cli.error(std::format("invalid {}", a), 2), cli.result;
             (a == "--media-days" ? cli.media_days : cli.folder_days) = *days;
         } else if (a.starts_with("--")) return cli.error(std::format("unknown option '{}'", a), 2), cli.result;

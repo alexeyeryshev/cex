@@ -70,12 +70,13 @@ void MainView::draw(Ui & ui) {
     const Rect    area = page_area(ui.size());
     ui.canvas().fill(ui.bounds(), t.window);
     ui.canvas().fill(area, t.page, size::body_radius);
+    if (t.skin == Skin::holy) grail_.draw(ui, area);
     {
         const auto visit = ui.scope(visit_);
         if (const auto & pane = page(tab_).pane) pane->draw(ui, area);
         else page_header(ui, area, info(tab_).title);
     }
-    ui.canvas().border(area, { t.divider, 0.5f }, size::body_radius);
+    if (t.skin != Skin::holy) ui.canvas().border(area, { t.divider, 0.5f }, size::body_radius);
     show_note(ui, area);
     sidebar(ui);
     footer(ui);
@@ -138,7 +139,7 @@ std::vector<Findable> MainView::window_actions() {
         (void) settings_.update([&](Settings & s) { s.appearance = dark ? Appearance::light : Appearance::dark; });
     });
     out.push_back({ "Keyboard Shortcuts", "Action  ⌘/", "keyboard", "hotkey hotkeys keybinds cheatsheet", [this] { filter_.emplace(); } });
-    if (actions_.can_import && actions_.can_import()) add("Import from Hex 3", "square.and.arrow.down", "migrate history settings vocabulary routing", actions_.import_hex);
+    if (actions_.can_import && actions_.can_import()) add("Import from Hex", "square.and.arrow.down", "migrate history settings vocabulary meetings captures routing", actions_.import_hex);
     return out;
 }
 void MainView::open_find(Ui & ui) {

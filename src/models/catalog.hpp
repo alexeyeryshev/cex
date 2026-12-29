@@ -32,6 +32,8 @@ std::span<const ModelOffer> speech_offers();  // A new user sees the first two.
 const ModelOffer &          cleanup_offer();  // "cleanup": an archive with the clean-up model.
 // The offer with this file name, or null.
 const ModelOffer * offer_of(std::string_view file);
+// What a model can do, for a list: "English · Live", "14 langs", "Live", or nothing for a file that is not in the catalog.
+std::string model_badge(std::string_view file, bool streams);
 // `server` replaces https://huggingface.co if it is a plain https address, as $HF_ENDPOINT does for the tools of Hugging Face.
 std::string download_url(const ModelOffer & offer, std::string_view server);
 // "697 MB", "2.2 GB".

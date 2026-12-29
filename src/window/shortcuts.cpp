@@ -7,32 +7,10 @@
 namespace cex {
 namespace {
 
-struct SlotInfo {
-    Slot                             slot;
-    std::string_view                 name, title;  // For a note, and for the list.
-    std::optional<Binding> Settings::* keys = nullptr;
-};
-constexpr SlotInfo kSlots[] = {
-    { Slot::dictation, "Primary shortcut", "Dictate" },
-    { Slot::paste_last, "Paste last", "Paste last transcript (hold for picker)", &Settings::paste_last_hotkey },
-    { Slot::cancel, "Cancel dictation", "Cancel active dictation" },
-    { Slot::area, "Capture area", "Capture area screenshot", &Settings::capture_area_hotkey },
-    { Slot::window, "Capture window", "Capture window screenshot", &Settings::capture_window_hotkey },
-    { Slot::screen, "Capture screen", "Capture full screen", &Settings::capture_screen_hotkey },
-    { Slot::text, "Capture OCR", "Copy text from screen (OCR)", &Settings::capture_text_hotkey },
-    { Slot::record, "Capture recording", "Record screen", &Settings::capture_record_hotkey },
-    { Slot::annotate, "Annotate capture", "Annotate screen", &Settings::capture_annotate_hotkey },
-};
-const SlotInfo & info(Slot slot) { return kSlots[static_cast<size_t>(slot)]; }
-
-constexpr Binding          kEscape{ .key = key::escape, .press = Press::tap };
 constexpr std::string_view kUnset = "Not set";
 
-std::optional<Binding> keys_of(const Settings & s, Slot slot) {
-    if (slot == Slot::dictation) return s.hotkey;
-    if (slot == Slot::cancel) return s.cancel_hotkey.escape ? kEscape : s.cancel_hotkey.custom;
-    return s.*info(slot).keys;
-}
+// The user holds these keys, or presses them in another way. All other shortcuts are a tap on a key.
+bool dictates(Slot slot) { return slot == Slot::dictation || extra_index(slot); }
 
 }  // namespace
 
@@ -41,10 +19,11 @@ ShortcutEditor::ShortcutEditor(SettingsStore & settings, Shortcuts & shortcuts, 
 
 void ShortcutEditor::record(Slot slot) {
     if (slot_ == slot) return stop();
+    const auto keys = binding(slot);
     slot_        = slot;
-    note_        = slot == Slot::dictation ? "" : std::format("Press a key shortcut for {} (Esc to cancel)", info(slot).name);
+    note_        = slot == Slot::dictation ? "" : std::format("Press a key shortcut for {} (Esc to cancel)", name_of(slot));
     from_window_ = shortcuts_.start() == KeySource::Access::none;
-    shortcuts_.record(slot == Slot::dictation ? settings_->hotkey.press : Press::tap, [this](ShortcutRecorder::Done d) { finish(d); });
+    shortcuts_.record(!dictates(slot) ? Press::tap : keys ? keys->press : Press::hold_or_double, [this](ShortcutRecorder::Done d) { finish(d); });
 }
 void ShortcutEditor::stop() {
     note_.clear();
@@ -53,12 +32,9 @@ void ShortcutEditor::stop() {
 void ShortcutEditor::clear(Slot slot) { stop(), store(slot, {}); }
 void ShortcutEditor::reset(Slot slot) {
     stop();
-    Binding dictation = Binding::dictation();
-    dictation.press   = settings_->hotkey.press;
-    store(slot, slot == Slot::dictation    ? dictation
-                : slot == Slot::cancel     ? kEscape
-                : slot == Slot::paste_last ? Binding::paste_last()
-                                           : std::optional<Binding>());
+    auto keys = keys_of({}, slot);
+    if (slot == Slot::dictation) keys->press = settings_->hotkey.press;
+    store(slot, keys);
 }
 
 Mods                   ShortcutEditor::keys() const { return shortcuts_.recorder().peak(); }
@@ -66,7 +42,7 @@ std::optional<Binding> ShortcutEditor::binding(Slot slot) const { return keys_of
 std::string            ShortcutEditor::text(Slot slot) const {
     const auto keys = binding(slot);
     if (!keys) return std::string(kUnset);
-    return keys == kEscape ? keys->keys() : keys->gesture();
+    return keys->key == key::escape ? keys->keys() : keys->gesture();
 }
 
 void ShortcutEditor::finish(const ShortcutRecorder::Done & d) {
@@ -75,19 +51,20 @@ void ShortcutEditor::finish(const ShortcutRecorder::Done & d) {
     ended_          = now_();
     note_.clear();
     if (d.kind == use_default) return reset(slot);
-    if (d.kind == ShortcutRecorder::Done::Kind::binding && slot != Slot::dictation && !d.binding.key) note_ = std::format("{} requires a key (not a bare modifier)", info(slot).name);
-    else if (d.kind == ShortcutRecorder::Done::Kind::binding && store(slot, d.binding)) recorded(slot);
+    if (d.kind == ShortcutRecorder::Done::Kind::binding) {
+        const auto other = taken_by(*settings_, d.binding, slot);
+        if (!dictates(slot) && !d.binding.key) note_ = std::format("{} requires a key (not a bare modifier)", name_of(slot));
+        else if (!other.empty()) note_ = "Already used by " + other;
+        else if (store(slot, d.binding)) recorded(slot);
+    }
     changed();
 }
 bool ShortcutEditor::store(Slot slot, const std::optional<Binding> & keys) {
-    const auto saved = settings_.update([&](Settings & s) {
-        if (slot == Slot::dictation) s.hotkey = keys.value_or(Binding::dictation());
-        else if (slot == Slot::cancel) s.cancel_hotkey = keys == kEscape ? CancelKey{} : CancelKey{ .escape = false, .custom = keys };
-        else s.*info(slot).keys = keys;
-    });
-    const auto name = info(slot).name;
-    if (!saved) note_ = std::format("Could not save {} shortcut", name);
-    else if (slot != Slot::dictation) note_ = keys ? std::format("{}: {}", name, text(slot)) : std::format("Cleared {} shortcut", name);
+    const auto name  = name_of(slot);
+    const bool extra = extra_index(slot).has_value(), nothing = extra && !keys && !binding(slot);
+    const auto saved = settings_.update([&](Settings & s) { set_keys(s, slot, keys); });
+    if (!saved) note_ = std::format("Could not save {}{}", name, extra ? "" : " shortcut");
+    else if (slot != Slot::dictation && !nothing) note_ = keys ? std::format("{}: {}", name, text(slot)) : std::format("{} {}{}", extra ? "Removed" : "Cleared", name, extra ? "" : " shortcut");
     changed();
     return saved.has_value();
 }
@@ -108,13 +85,25 @@ std::vector<ShortcutLine> shortcut_lines(const Settings & s, std::string_view fi
         std::string               title;
         std::vector<ShortcutLine> lines;
     };
-    Section global{ "Global", {} };
-    for (const SlotInfo & i : kSlots) {
-        const auto keys = keys_of(s, i.slot);
-        global.lines.push_back({ std::string(i.title), keys ? keys->chord() : "", i.slot });
-    }
-    constexpr std::string_view kPress[] = { "hold", "tap", "auto", "double-tap" };
-    global.lines[0].title += std::format(" ({})", kPress[static_cast<size_t>(s.hotkey.press)]);
+    Section    global{ "Global", {} };
+    const auto add = [&](Slot slot, std::string title) {
+        const auto keys = keys_of(s, slot);
+        global.lines.push_back({ std::move(title), keys ? keys->chord() : "", slot });
+    };
+    const auto dictate = [&](Slot slot, std::string_view title) {
+        constexpr std::string_view kPress[] = { "hold", "tap", "auto", "double-tap" };
+        add(slot, std::format("{} ({})", title, kPress[std::to_underlying(keys_of(s, slot)->press)]));
+    };
+    dictate(Slot::dictation, "Dictate");
+    for (size_t i = 0; i < s.extra_dictation_hotkeys.size(); ++i) dictate(extra_slot(i), std::format("Dictate extra {}", i + 1));
+    add(Slot::paste_last, "Paste last transcript (hold for picker)");
+    add(Slot::cancel, "Cancel active dictation");
+    add(Slot::area, "Capture area screenshot");
+    add(Slot::window, "Capture window screenshot");
+    add(Slot::screen, "Capture full screen");
+    add(Slot::text, "Copy text from screen (OCR)");
+    add(Slot::record, "Record screen");
+    add(Slot::annotate, "Annotate screen");
     global.lines.push_back({ "Quit Cex", "⌘Q" });
 
     Section navigation{ "Navigation",

@@ -17,6 +17,7 @@ class TranscriptView {
   public:
     void               set(std::vector<MeetingTurn> turns);
     [[nodiscard]] bool empty() const { return rows_.empty(); }
+    [[nodiscard]] bool has(MeetingTrack t) const { return std::ranges::any_of(rows_, [t](const Row & r) { return r.turn.track == t; }); }
     [[nodiscard]] bool editing() const { return edit_.at >= 0; }  // The user writes the name of a speaker.
     // Draws the turns from the top of `area`, and returns their height. The user can change them only if `editable`.
     float draw(ui::Ui & ui, ui::Rect area, ui::Rect view, bool editable);

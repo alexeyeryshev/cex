@@ -24,6 +24,7 @@ class LabsPane final : public Pane {
 
     void change(ui::Ui & ui, const std::function<void(Settings &)> & f);
     void more_rows(ui::Card & c, bool Settings::* on);
+    void gap_row(ui::Card & c);
     void field(ui::Card & c, const ui::RowText & t, std::string_view placeholder, Draft & draft, std::string Settings::* to, size_t max_bytes);
     void reset();
 };

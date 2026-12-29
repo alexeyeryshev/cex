@@ -353,7 +353,9 @@ TEST("a narrow window shows the list or the transcript") {
     t.stage.key(key::escape);
     CHECK(t.selected(first) && !t.shows("All"));
 
-    // The icons of a row.
+    // The icons of a row, in the order of Hex 4.
+    const auto left = [&](std::string_view label) { return t.stage.find(label)->rect.x; };
+    CHECK(left("Move to Trash") < left("Show in Finder") && left("Show in Finder") < left("Copy Markdown") && left("Copy Markdown") < left("Open"));
     CHECK(t.stage.press("Copy Markdown") && clipboard::text().contains(first) && t.selected(first));
     CHECK(t.stage.press("Show in Finder") && t.files.size() == 1);
     CHECK(t.stage.press("Move to Trash") && t.shows("All") && t.shows("Trash recording & Markdown"));
@@ -376,13 +378,93 @@ TEST("the settings for calls") {
     CHECK(t.stage.press("Keep meetings: Forever") && s.meetings_retention == Retention::forever);
     CHECK(t.stage.press("Keep meetings: 24h") && s.meetings_retention == Retention::day);
     CHECK(t.stage.press("Allow") && t.asked == std::vector{ Permission::calendar });
+    const Rect allow = t.stage.find("Allow")->rect;
+    t.stage.click({ allow.x - 200, allow.center().y });  // The other parts of the row do the same.
+    CHECK_EQ(t.asked.size(), 2u);
+    CHECK(t.stage.press("Show recording indicator") && !s.meetings_indicator);
+    t.stage.press("Remind me before meetings");
+    CHECK(s.meetings_reminder);  // Without the calendar, the switch does nothing.
+    t.missing = {};
+    t.w.refresh();
+    CHECK(!t.shows("Allow") && t.stage.press("Remind me before meetings") && !s.meetings_reminder);
     CHECK(t.stage.press("Descriptive Markdown filenames") && !s.meetings_descriptive_filenames);
-    CHECK(t.stage.press("Don't offer") && policy_of(s, kSlackKey) == MeetingPolicy::ask);
-    CHECK(t.stage.press("Ask each time") && policy_of(s, kSlackKey) == MeetingPolicy::always_record && policy_of(s, "us.zoom.xos") == MeetingPolicy::never_offer);
+    const Call slack = *call_of_app(kSlackKey), zoom = *call_of_app("us.zoom.xos");
+    CHECK(t.stage.press("Don't offer") && policy_of(s, slack) == MeetingPolicy::ask);
+    CHECK(t.stage.press("Ask each time") && policy_of(s, slack) == MeetingPolicy::always_record && policy_of(s, zoom) == MeetingPolicy::never_offer);
 
     CHECK(t.stage.press("Use speaker names in turns") && !s.meetings_speaker_names);
     t.stage.key(key::escape);
     CHECK(t.wait([&] { return t.shows("Search meetings") && !t.shows("Alex"); }));
+}
+TEST("a rule for each app and website") {
+    PageTest         t(PageTest::demo, { .size = { 900, 1100 } });
+    const Settings & s = *t.mac.settings;
+    t.now              = t.mac.wall();
+    t.mac.pages["com.brave.Browser"] = { "https://meet.google.com/abc-defg-hij", "" };
+    t.mac.users.f({ *call_of_app("com.viber.osx") }), t.mac.wait(1s), t.mac.users.f({ *call_of_app("com.brave.Browser") }), t.mac.wait(1s), t.mac.users.f({});
+    t.stage.press("Settings");
+    t.stage.advance(1);
+    t.w.picture("page-rules-dark");
+    const auto buttons = [&] {
+        std::string out;
+        for (const AxNode & n : t.w.stage.ui().nodes())
+            if (n.label == "Ask each time" || n.label == "Always record" || n.label == "Don't offer") out += n.label + '|';
+        return out;
+    };
+    CHECK_EQ(buttons(), "Ask each time|Ask each time|Ask each time|Ask each time|Ask each time|");  // Google Meet, Viber, Slack, Zoom, and the other pages.
+    CHECK(t.stage.press("Ask each time") && s.meetings_providers == std::vector<MeetingApp>{ { "meet.google.com", "Google Meet", MeetingPolicy::always_record } });
+    CHECK(t.stage.press("Always record") && t.stage.press("Don't offer") && s.meetings_providers[0].policy == MeetingPolicy::ask);
+}
+TEST("the page tells which side gives no sound") {
+    for (const bool dark : { true, false }) {
+        PageTest   t(PageTest::demo, { .dark = dark });
+        const auto show = [&](std::string_view name) { t.w.picture(std::format("page-{}-{}", name, dark ? "dark" : "light")); };
+        CHECK(!t.shows("Open System Settings") && t.watch.expired());
+        t.missing = { Permission::system_audio };
+        t.w.refresh();
+        show("no-permission");
+        CHECK(t.stage.press("Open System Settings") && t.asked == std::vector{ Permission::system_audio } && !t.watch.expired());
+        t.missing = {};
+        t.w.refresh();
+        CHECK(!t.shows("Open System Settings") && t.watch.expired());
+
+        // Another app has the microphone.
+        t.mac.users.f({ *call_of_app("us.zoom.xos") }), t.mac.wait(2s);
+        CHECK(t.mac.press(Capsule::Action::record));
+        t.now = t.mac.meetings.current()->created_at_ms + 16'000;
+        t.mac.wait(16s);
+        t.w.refresh();
+        show("silent");
+        CHECK(t.stage.press("Open System Settings") && t.asked.back() == Permission::microphone);
+        t.mac.finish();
+        CHECK(t.wait([&] { return !t.shows("Open System Settings"); }));
+    }
+    // A finished meeting tells it only if there are no words of the user.
+    const std::string why = "Your microphone was silent for part of this call. Another app may have been using it with voice processing, so your side may be missing.";
+    PageTest          t([](PageTest & p) {
+        Meeting quiet = meeting("1", "Quiet", "Zoom", kNow - 60'000, 60'000), partly = meeting("2", "Partly", "Zoom", kNow - 120'000, 60'000);
+        quiet.microphone.warning = partly.microphone.warning = "digital_silence";
+        const MeetingLine lines[] = { line(MeetingTrack::system, 0, 900, "Can you hear me?"), line(MeetingTrack::microphone, 1000, 1900, "Yes.") };
+        p.add(quiet, std::span(lines).first(1)), p.add(partly, lines);
+    });
+    CHECK(t.wait([&] { return t.shows(why); }));
+    t.w.picture("page-silence-note-dark");
+    t.click("Partly");
+    CHECK(t.wait([&] { return t.shows("Yes."); }) && !t.shows(why));
+}
+TEST("a long name of a speaker leaves room for the time") {
+    for (const float width : { 700.f, 1100.f }) {
+        PageTest          t(PageTest::demo, { .size = { width, 560 } });
+        const std::string name = "Maximiliane Wolfeschlegelsteinhausen of Acoustic Measurements 24";  // 64 characters, the limit.
+        t.stage.key(key::enter);  // Opens the reader if there is no room for both.
+        CHECK(t.wait([&] { return t.shows("Alex"); }));
+        t.click("Alex");
+        t.stage.type(name), t.stage.key(key::enter);
+        CHECK(t.wait([&] { return t.shows(name); }));
+        const Rect who = t.stage.find(name)->rect, words = t.stage.find("Did the unmuted CoreAudio Process Tap stay glitch-free across route switches?")->rect;
+        CHECK(who.w > 100 && who.right() + 8.5f + 68 <= words.x + words.w / 0.93f);
+        t.w.picture(std::format("page-long-name-{}-dark", width));
+    }
 }
 TEST("other parts of the app open a meeting") {
     PageTest t;

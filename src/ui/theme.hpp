@@ -27,11 +27,13 @@ float from_light(float light);
 Color tint(Color below, Color top, float alpha);  // A layer of `top` on `below`, with light.
 
 struct Theme {
-    bool  dark = true, blood = false;
+    bool  dark = true;
+    Skin  skin = Skin::standard;
     Color window, page, divider;                  // The background and the sidebar; the page on it; the page edge.
     Color card, card_rim, separator, row_hover;   // Grouped rows.
     Color text, text2, text3;                     // Main text, descriptions, quiet hints.
-    Color accent, accent_ink, sidebar_selection, list_selection;
+    Color accent, accent_ink, accent_text;        // Of a control that is on, of text and symbols, and of text on `accent`.
+    Color sidebar_selection, list_selection;
     Color well, thumb, field;                     // Segmented controls and text fields.
     Color switch_off, knob_off, knob, key_edge;
     Color button, button_hover, button_press, button_on_card;
@@ -41,8 +43,13 @@ struct Theme {
     Color sheet_rim, sheet_shadow;
     float scrim = 0;  // The part of the light that a sheet takes from the window.
     Color tile_gray, tile_indigo, tile_blue, tile_amber;
+
+    // The accent as small text and as a symbol on a card. Gold is too light for them on white.
+    [[nodiscard]] constexpr Color link() const { return skin == Skin::holy && !dark ? accent_ink : accent; }
 };
-Theme make_theme(bool dark, bool blood);
+Theme make_theme(bool dark, Skin skin = Skin::standard);
+// The titles of the Holy theme go from the first color down to the second.
+constexpr std::pair<Color, Color> title_gold(bool dark) { return dark ? std::pair{ rgb(0xfff4d2), rgb(0xe2aa42) } : std::pair{ rgb(0xb67a12), rgb(0x6f4600) }; }
 Theme make_theme(const Settings & s, bool system_dark);
 
 // Sizes in points.

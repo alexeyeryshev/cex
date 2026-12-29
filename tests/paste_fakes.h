@@ -28,6 +28,7 @@ struct FakeHost final : PasteHost {
     AppInfo                   app{ "Notes", "com.apple.Notes", 7 };
     bool                      trusted = true, secure = false, reads = true, comes = true;
     std::chrono::milliseconds delay   = 1ms;
+    int                       keys    = 0;  // How many key presses typed a text.
     Signal<const AppInfo &>   front;
     Alive                     alive;
 
@@ -45,7 +46,11 @@ struct FakeHost final : PasteHost {
         });
         return true;
     }
-    bool type(char32_t c) override { return trusted && (append(got, c), true); }
+    bool type(std::string_view text) override {
+        CHECK(!text.empty() && text.size() <= 20 && valid_utf8(text));
+        keys += trusted;
+        return trusted && (got += text, true);
+    }
     bool secure_input() override { return secure; }
     AppInfo      front_app() override { return app; }
     Subscription on_front_app(Fn<void(const AppInfo &)> f) override { return front.connect(std::move(f)); }

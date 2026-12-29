@@ -1,0 +1,38 @@
+How painted.jpg was made, on 2026-12-29
+
+Model: openai/gpt-image-2.6/sunburst/edit at fal.ai, 1760 x 2208 pixels, quality "high". The model got only the art: no table, no names, no numbers.
+
+1. art.cpp rendered the pattern (poster.py --rendered). The model painted it with the first prompt.
+2. The skull became smaller (82 %), so that a gap for the name "Blood Hex" stays below it. The model repaired the picture with the second prompt.
+
+poster.py has the places of the columns for this picture. A new painting needs new places.
+
+---- First prompt
+
+Turn this picture into the cinematic key art of a dark gothic action role-playing game: heaven against hell, photorealistic materials, volumetric light, extreme detail, deep blacks, rich gold and blood red.
+
+Keep the composition of this picture exactly. Each object keeps its position, its size, and its outline, because text will be put on the picture later.
+
+RIGHT: a very tall golden holy grail. Its cup has one large window with rounded corners. The frame of this window keeps its exact place and shape. The inside of the window stays one even, very dark brown-black surface: no objects, no pattern, no reflections, no spots of light. Make the gold rich and real: engraved filigree, a ring of rubies and sapphires in bezels below the rim, two small angels with spread wings in relief on the narrow gold at the left and the right of the window, a bowl with leaf ornaments, a knot with rubies on the stem, an ornate round foot. Above the rim floats a hexagon of white-gold light like a sacred host, with strong rays of divine light and golden dust.
+
+MIDDLE: the realm of a demon lord. The two curved horns and the glowing red hexagon seal between them become a fearsome crest of a demon: a shadowed horned skull of black bone and iron with ember cracks holds the red hexagon seal on its forehead. The crest stays inside its present area. Below it, one horizontal line of thick glossy blood with drips, and long streams of blood at the left and at the right side of a narrow dark strip. The strip between the two streams stays dark and empty. At the bottom, a roaring hellfire with sparks and with faint demonic faces in the flames.
+
+LEFT: the left 40 percent of the picture stays almost black and empty, old dark stone with a very faint texture. Only a narrow vertical band at its right side has dim corroded rusty iron. Nothing bright is there.
+
+No text, no letters, no numbers, no runes, no logos, no watermark, no border.
+
+---- Second prompt
+
+Keep this picture exactly as it is: the same composition, the same objects at the same positions and with the same sizes, the same colors, the same light, and the same painting style. This is only a repair and a small refinement.
+
+Repair these places:
+
+1. The air around the horned demon skull. Remove the soft blurry patches and the cut-off remains of horns beside it. Fill this place with fine dark red smoke and deep shadow, which goes softly into the dark stone at the left and into the golden light at the right. The skull keeps its present size and its present place. It has two complete, clean, symmetric horns, and the glowing red hexagon seal on its forehead.
+
+2. Between the chin of the skull and the horizontal line of blood there is a wide, empty, almost black gap. Keep this gap empty and dark.
+
+3. The narrow golden arch directly above the window has only engraved leaf ornaments. It has no letters and nothing that looks like writing.
+
+4. The inside of the window of the grail stays one even, very dark, warm brown-black surface without objects or lights. The strip between the two streams of blood stays dark and empty. The left part of the picture stays almost black.
+
+No text, no letters, no numbers, no runes, no logos, no watermark, no border.

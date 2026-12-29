@@ -4,6 +4,7 @@
 //   window.add(Tab::appearance, [&] { return std::make_unique<AppearancePane>(settings, models, hud, listen); });
 //   show_in_dock(settings->app_icon);   // When the app gets its Dock icon, and after a change of the setting.
 #pragma once
+#include "../base/paths.hpp"
 #include "../hud/hud.hpp"
 #include "../models/models.hpp"
 #include "../window/pane.hpp"
@@ -15,7 +16,10 @@ bool can_stream(const Models & models, const Settings & s);
 // Why Live Words do not work, or what limits them. Empty if all is well.
 std::string_view live_words_note(const Models & models, const Settings & s);
 
-void show_in_dock(AppIcon icon);
+// True if the Dock can still show the icon of an older copy of the app.
+bool dock_can_be_wrong(const std::string & program = executable_dir() + "/cex-app");
+// Gives the icon to the Dock and to the app switcher. The grail is the icon of the bundle, so macOS needs it only if the Dock can be wrong.
+void show_in_dock(AppIcon icon, bool always = dock_can_be_wrong());
 
 class AppearancePane final : public Pane {
   public:

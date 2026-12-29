@@ -4,6 +4,7 @@
 #include "input/shortcuts.hpp"
 
 #include <Carbon/Carbon.h>
+#include <ranges>
 
 namespace cex {
 
@@ -103,7 +104,7 @@ Token parse(std::string_view text, Mods & held) {
         e.repeat = text[at] == '*';
         e.key    = what == "Esc" ? key::escape : *key_from_name(what);
     }
-    e.mods = held;
+    e.mods = held | (e.key == key::home || e.key == key::end ? mod::fn : 0);  // macOS adds it.
     return { text, {}, e };
 }
 // Calls `step` for each token of a script and adds its answer.
@@ -117,19 +118,29 @@ std::string play(std::string_view script, const Fn<std::string(const Token &)> &
     }
     return join(out, " ");
 }
+// "option-auto custom:End"
+std::vector<Binding> bindings(std::string_view text) {
+    return split_words(text) | std::views::transform([](std::string_view word) { return *Binding::parse(word); }) | std::ranges::to<std::vector>();
+}
 // Follows the dictation as the app does. `.lock`: the HUD makes the recording hands-free. `.take`: another shortcut takes the held keys.
-std::string play(Matcher m, std::string_view script, Take now = {}) {
+// `.tail` and `.work`: the recording that stopped is in this phase.
+std::string play(std::string_view keys, std::string_view script, EscapeRule escape = {}, Take now = {}) {
     using A = Matcher::Action;
+    Matchers m(bindings(keys), escape);
     Mods held = 0;
     return play(script, [&](const Token & t) -> std::string {
         if (t.word == "lock") now.hands_free = true;
         if (t.word == "take") m.interrupt(held);
+        if (t.word == "tail") now.phase = Take::Phase::tail;
+        if (t.word == "work") now.phase = Take::Phase::finishing;
         if (!t.event) return {};
         held           = t.event->mods;
         const A action = m.step(*t.event, now);
-        if (action == A::start || action == A::start_hands_free) now = { .phase = Take::Phase::listening, .hands_free = action == A::start_hands_free };
+        if (action == A::start || action == A::start_hands_free)
+            now = { .phase = Take::Phase::listening, .hands_free = action == A::start_hands_free, .resumed = now.phase == Take::Phase::tail };
         if (action == A::stop || action == A::cancel) now = {};
-        constexpr const char * kNames[] = { "", "start", "free", "stop", "cancel" };
+        if (action == A::keep) now.hands_free = true;
+        constexpr const char * kNames[] = { "", "start", "free", "stop", "cancel", "ask", "keep" };
         return kNames[size_t(action)];
     });
 }
@@ -184,10 +195,78 @@ TEST("holds, taps, and other shortcuts with the same modifiers") {
         // The HUD makes a hold hands-free. The next press ends it.
         { "cmd-shift", "10=lcmd+lshift>start 20.lock 30=0 900=lcmd+lshift>stop 960=0" },
         { "custom:ctrl+Space", "0=lctrl 10+Space>start 15.lock 20=0 21-Space 30=lctrl 31+Space>stop" },
+        // Return in a long hold is a new line, and not the end of the words. In a short one, it is a shortcut of the app.
+        { "option-auto", "100=lopt>start 900+Return 910-Return 1500=0>stop" },
+        { "option-auto", "100=lopt>start 200+Return>cancel 210-Return 300=0" },
         // Another shortcut takes the held keys, also when ⇧ came first.
         { "option-auto", "100=lshift 120=lopt+lshift 140.take 200=lopt 220=0 400=lopt>start" },
+        // A second press in the tail. If it is only a touch or another shortcut, the words before it stay.
+        { "option-auto", "100=lopt>start 900=0>stop 910.tail 1000=lopt>start 1800=0>stop" },
+        { "option-auto", "100=lopt>start 900=0>stop 910.tail 920=lopt>start 940=0>stop 950.tail 960=lopt>start 1100=0>stop" },
+        { "option-auto", "100=lopt>start 900=0>stop 910.tail 1000=lopt>start 1080+C>stop 1200=0" },
+        { "right-option", "100=ropt>start 900=0>stop 910.tail 1000=ropt>start 1050=ropt+lshift>stop 1200=0" },
+        { "custom:auto:ctrl+Space", "0=lctrl 100+Space>start 900-Space>stop 910.tail 950+Space>start 1000-Space>stop" },
+        { "option-auto", "100=lopt>start 180=0>cancel 300=ropt>free 360=0 900=lopt>stop 910.tail 960=0 1000=lopt>start 2000=0>stop" },
+        { "option-tap", "100=lopt 160=0>free 600=lopt 660=0>stop 670.tail 700=lopt 750=0" },
+        { "custom:tap:ctrl+Space", "0=lctrl 10+Space>free 20-Space 500+Space>stop 505.tail 510-Space 540+Space 550-Space" },
+        // A press during the work of the model begins the next recording.
+        { "option-auto", "100=lopt>start 900=0>stop 910.work 1000=lopt>start 1800=0>stop" },
+        { "option-auto", "100=lopt>start 900=0>stop 910.work 1000=lopt>start 1080=0>cancel 1200=lopt>free" },
+        { "option-auto", "100=lopt>start 900=0>stop 910.work 1000=lopt>start 1080+C>cancel 1200=0" },
+        { "option-tap", "100=lopt 160=0>free 600=lopt 660=0>stop 670.work 900=lopt 950=0>free" },
+        { "option-2x", "100=lopt 160=0 280=lopt 340=0>free 900=lopt>stop 910.work 960=0 1200=lopt 1250=0 1400=lopt 1450=0>free" },
     };
-    for (const auto & c : kCases) CHECK_EQ(play(Matcher(*Binding::parse(c.binding)), c.script), c.script);
+    for (const auto & c : kCases) CHECK_EQ(play(c.binding, c.script), c.script);
+}
+
+TEST("more than one shortcut for the dictation") {
+    static constexpr struct {
+        const char * bindings;
+        const char * script;
+    } kCases[] = {
+        // Only the shortcut that started the dictation ends it. The keys of the others do nothing.
+        { "fn custom:auto:End right-option", "100=fn>start 200+End 250*End 260-End 500=0>stop" },
+        { "fn custom:auto:End right-option", "100+End>start 200=fn 250=0 300=ropt 350=0 500-End>stop 600=ropt>start 900=0>stop" },
+        { "fn custom:auto:End right-option", "100+End>start 160-End>cancel 250+End>free 300-End 500=fn 550=0 1000+End>stop 1060-End" },
+        { "fn custom:auto:End right-option", "100+End>start 500+Esc>cancel 550-End 600=ropt>start 700+C>cancel 750=0 800=fn>start" },
+        { "custom:ctrl+Space custom:ctrl+opt", "0=lctrl 10+Space>start 200=lctrl+lopt 300=lctrl 500-Space>stop" },
+        // A tap counts only if no other dictation came after it.
+        { "fn custom:auto:End", "100+End>start 160-End>cancel 180=fn>start 200=0>stop 250+End>start" },
+        // A longer shortcut takes over the recording of a hold, and the first modifiers end nothing after that.
+        { "option-auto custom:tap:opt+Space", "100=lopt>start 150+Space>keep 190-Space 210=0 600=lopt 640+Space>stop 680-Space 700=0" },
+        { "option-auto custom:opt+Space", "100=lopt>start 150+Space 500-Space>stop 550=0 600=lopt>start" },
+        { "option-auto custom:opt+cmd", "100=lopt>start 150=lopt+lcmd 500=lopt>stop 550=0" },
+        { "cmd-shift custom:tap:cmd+shift+D", "100=lcmd+lshift>start 150+D>keep 190-D 220=0" },
+        { "custom:tap:opt+Space option-auto", "100=lopt>start 150+Space>keep 190-Space 220=0" },
+        { "fn custom:fn+F13", "100=fn>start 200+F13 500-F13>stop 550=0" },
+        // With two taps, the first one is not a dictation.
+        { "option-auto custom:2x:opt+Space", "100=lopt>start 140+Space>cancel 180-Space 250+Space>free 290-Space 310=0" },
+        { "option-auto custom:2x:opt+Space", "100=lopt>start 140+Space>cancel 170-Space 190=0 220=lopt>start 260+Space>keep" },
+        { "option-auto custom:auto:opt+Space", "100=lopt>start 140+Space 200-Space>cancel 250+Space>free 290-Space 310=0" },
+        { "option-auto custom:tap:opt+cmd", "100=lopt>start 150=lopt+lcmd>cancel 200=lopt>free 250=0 400=lopt+lcmd 450=0>stop" },
+        // Not after the second tap or the button of the HUD, and not on the left key if the shortcut has the right one.
+        { "option-auto custom:tap:opt+Space", "100=lopt>start 150=0>cancel 220=lopt>free 260+Space 300-Space 320=0" },
+        { "option-auto custom:tap:opt+Space", "100=lopt>start 150.lock 200+Space 250-Space 300=0 900=lopt>stop" },
+        { "option-auto custom:tap:ropt+Space", "100=lopt>start 150+Space>cancel 200-Space 250=0" },
+        // After the release, each shortcut can go on.
+        { "fn custom:auto:End", "100=fn>start 900=0>stop 910.tail 950+End>start 1500=fn 1550=0 1600-End>stop" },
+        { "fn custom:auto:End", "100=fn>start 900=0>stop 910.work 950+End>start 1500-End>stop" },
+        { "option-auto custom:2x:opt+Space", "100=lopt>start 900=0>stop 910.tail 940=lopt>start 960+Space>stop" },
+    };
+    for (const auto & c : kCases) CHECK_EQ(play(c.bindings, c.script), c.script);
+
+    // A change of the settings in the middle of a dictation.
+    Matchers m(bindings("fn custom:End custom:F13"));
+    CHECK(m.step({ .kind = K::down, .key = 105 }, {}) == Matcher::Action::start && m.owner().binding().text() == "custom:F13");
+    m.set(bindings("fn custom:tap:F13"), {});
+    CHECK_EQ(m.owner().binding().text(), "custom:tap:F13");
+    m.set(bindings("fn custom:End"), {});
+    CHECK_EQ(m.owner().binding().text(), "fn");
+}
+TEST("two shortcuts for the same keys") {
+    const auto conflict = [](const char * a, const char * b) { return Binding::parse(a)->conflicts(*Binding::parse(b)) && Binding::parse(b)->conflicts(*Binding::parse(a)); };
+    CHECK(conflict("option", "custom:2x:lopt") && conflict("both-options", "right-option-tap") && conflict("custom:End", "custom:tap:End") && conflict("custom:opt+shift+V", "custom:tap:ropt+shift+V"));
+    CHECK(!conflict("right-option", "custom:lopt") && !conflict("option", "custom:opt+cmd") && !conflict("option", "custom:opt+Space") && !conflict("fn", "custom:End") && !conflict("custom:F13", "custom:fn+F13"));
 }
 
 TEST("Escape") {
@@ -208,8 +287,12 @@ TEST("Escape") {
         { "option-auto", { .cancels = false }, "1000=lopt>start 1500+Esc 1700=0>stop" },
         { "option-tap", { .cancels = false, .any_phase = true }, "10=lopt 20=0>free 30=lopt 40+Esc 45-Esc 50=0 60=lopt 70=0>stop" },
         { "option-2x", { .cancels = false }, "10=lopt 20=0 30=lopt 40=0>free 50+Esc 60=lopt>stop" },
+        // After the release, and for all words of a recording that went on.
+        { "option-auto", {}, "100=lopt>start 900=0>stop 910.work 1000+Esc" },
+        { "option-auto", { .any_phase = true }, "100=lopt>start 900=0>stop 910.work 1000+Esc>cancel" },
+        { "option-auto", {}, "100=lopt>start 900=0>stop 910.tail 1000=lopt>start 1400+Esc>cancel" },
     };
-    for (const auto & c : kCases) CHECK_EQ(play(Matcher(*Binding::parse(c.binding), c.escape), c.script), c.script);
+    for (const auto & c : kCases) CHECK_EQ(play(c.binding, c.script, c.escape), c.script);
 
     // The event tap keeps Escape from the other apps only when it cancels.
     using P = Take::Phase;
@@ -217,8 +300,9 @@ TEST("Escape") {
     const auto    cancels = [](const Matcher & m, P phase) { return m.escape_from({ phase }) == Clock::time_point(); };
     CHECK(!cancels(idle, P::idle) && cancels(idle, P::listening) && !cancels(idle, P::tail) && !cancels(idle, P::finishing));
     CHECK(!cancels(any, P::idle) && cancels(any, P::tail) && cancels(any, P::finishing) && !cancels(never, P::listening));
-    // After the stop, no key can lose the text.
-    CHECK_EQ(play(Matcher(Binding::dictation()), "10=lopt>stop 20+C 30+Esc 40=0", { P::finishing, true }), "10=lopt>stop 20+C 30+Esc 40=0");
+    // After the stop, no key can lose the text. A cancel is only for the next recording.
+    for (const char * script : { "10=lopt>start 20+C>stop 30+Esc 40=0", "10+Esc 20=lopt>start 100=0>stop" }) CHECK_EQ(play("option-auto", script, {}, { P::tail, true }), script);
+    for (const char * script : { "10=lopt>start 20+C>cancel 30+Esc 40=0", "10+Esc 20=lopt>start 100=0>cancel" }) CHECK_EQ(play("option-auto", script, {}, { P::finishing, true }), script);
 }
 
 // --- The event tap without a tap ------------------------------------------------------------------------------
@@ -317,6 +401,38 @@ TEST("the event tap after a time without events") {
 
 // --- All shortcuts --------------------------------------------------------------------------------------------
 
+TEST("the keys that complete a shortcut") {
+    KeyReader r;
+    r.filter.shortcuts = { Binding::dictation(), Binding::paste_last(), *Binding::parse("custom:tap:ropt+shift+4"), *Binding::parse("custom:tap:F5"), *Binding::parse("custom:tap:fn+opt+C") };
+    using Keys         = std::vector<Hotkeys::Key>;
+    CHECK(r.next_keys(mod::left_opt | mod::left_shift) == Keys{ { 9, key::v } });
+    CHECK(r.next_keys(mod::right_opt | mod::left_shift) == Keys{ { 9, key::v }, { 21, 21 } });  // The side of the modifier counts.
+    CHECK(r.next_keys(0).empty() && r.next_keys(mod::left_opt).empty() && r.next_keys(mod::left_opt | mod::fn).empty());
+    r.layout = layout("Dvorak");
+    CHECK(r.next_keys(mod::left_opt | mod::left_shift) == Keys{ { 47, key::v } });
+}
+TEST("a hotkey of macOS") {
+    std::vector<KeyEvent> got;
+    Hotkeys               hotkeys([&](const KeyEvent & e) { got.push_back(e); });
+    // The events of macOS, but only for this process.
+    const auto send = [](UInt32 kind, OSType owner, UInt32 id) {
+        EventRef            event = nullptr;
+        const EventHotKeyID key{ owner, id };
+        CreateEvent(nullptr, kEventClassKeyboard, kind, 0, kEventAttributeNone, &event);
+        SetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, sizeof key, &key);
+        const OSStatus done = SendEventToEventTarget(event, GetApplicationEventTarget());
+        ReleaseEvent(event);
+        return done == noErr;
+    };
+    CHECK(!send(kEventHotKeyPressed, 'CexK', key::v) && got.empty());  // No key yet.
+    const Mods         held   = mod::left_ctrl | mod::left_opt | mod::left_shift | mod::left_cmd;
+    const Hotkeys::Key keys[] = { { 90, key::v } };  // F20, so the user does not lose a key during this test.
+    hotkeys.set(keys, held);
+    CHECK(send(kEventHotKeyPressed, 'CexK', key::v) && send(kEventHotKeyReleased, 'CexK', key::v) && !send(kEventHotKeyPressed, 'Hex!', key::v));
+    CHECK(got.size() == 2 && got[0].kind == KeyEvent::Kind::down && got[1].kind == KeyEvent::Kind::up);
+    for (const auto & e : got) CHECK(e.key == key::v && e.mods == held && Clock::now() - e.time < 1s);
+}
+
 struct FakeKeys : KeySource {
     KeyReader                  reader;
     Fn<void(const KeyEvent &)> on_event;
@@ -345,14 +461,19 @@ struct FakeDictation final : DictationControl {
     void note(std::string_view what) { log += std::format("{}{}", log.empty() ? "" : ",", what); }
     void become(Take t) { now = t, take_changed(); }
     Take take() const override { return now; }
-    void start(bool hands_free, Time) override { note(hands_free ? "free" : "start"), become({ .phase = Take::Phase::listening, .hands_free = hands_free }); }
+    void start(bool hands_free, Time) override {
+        const bool tail = now.phase == Take::Phase::tail;
+        note(hands_free ? "free" : "start"), become({ .phase = Take::Phase::listening, .hands_free = hands_free, .resumed = tail, .heard = tail && now.heard });
+    }
     void stop(Time) override {
-        if (now.listening()) note("stop"), become({ .phase = Take::Phase::tail, .hands_free = now.hands_free, .heard = now.heard });
+        if (now.listening()) note("stop"), become({ .phase = Take::Phase::tail, .hands_free = now.hands_free, .resumed = now.resumed, .heard = now.heard });
     }
     void cancel() override {
         if (now.active()) note("cancel");
         become({});
     }
+    void ask_to_cancel() override { note("ask"), now.asks = false, take_changed(); }
+    void keep_recording() override { note("keep"), become({ .phase = Take::Phase::listening, .hands_free = true }); }
     void typed() override {
         if (now.return_waits) note("typed"), become({});
     }
@@ -382,6 +503,7 @@ struct Bench {
             if (t.word == "text") now.phase = P::finishing;
             if (t.word == "heard") now.heard = true;
             if (t.word == "lock") now.hands_free = true;
+            if (t.word == "long") now.asks = true;
             if (t.word == "waits") now = { .return_waits = true };
             if (!t.word.empty()) dictation.become(now);
             const bool taken = t.event && keys.press(*t.event);
@@ -420,29 +542,50 @@ TEST("other shortcuts and the dictation") {
         // Not a longer shortcut of another app.
         { "option-auto", "0=lcmd+lshift+lopt 10+4 20-4 30+V 40-V" },
         // The key of the dictation belongs to this app in each phase.
-        { "custom:tap:Mic", "0=fn 10+Mic>!free 20-Mic>! 500+Mic>!stop 510-Mic>! 520.text 530+Mic>! 540-Mic>!" },
+        { "custom:tap:Mic", "0=fn 10+Mic>!free 20-Mic>! 500+Mic>!stop 510-Mic>! 515+Mic>! 516-Mic>! 520.text 530+Mic>!free 540-Mic>!" },
         // While a Return waits, each key and each click prevents it. Escape does only that.
         { "option-auto", "0.waits 10+Esc>!typed 20-Esc>! 30+Esc" },
         { "option-auto", "0.waits 10+C>typed" },
         { "option-auto", "0.waits 10.down>typed" },
+        // Each shortcut of the dictation has the same rules. Its keys never go to the other apps.
+        { "custom:tap:Mic option-auto", "100=lopt>start 180=lopt+lshift>cancel 200+V>! 250-V>!paste 260=lopt 270=0 400=lopt>start" },
+        { "option-auto cmd-shift", "10=lcmd+lshift>start 20+4>!cancel,area 25-4>! 30=0 40=lcmd+lshift>start" },
+        { "option-auto cmd-shift", "10=lopt>start 1300=0>stop 1310=lcmd 1320=lcmd+lshift>start 1350+4>!stop,area 1360-4>! 1370=0 1380.done 1400=lopt>start" },
+        { "option-auto", "10=lopt>start 1300=0>stop 1310=lopt>start 1320=lopt+lshift>stop 1350+V>! 1360-V>!paste 1370=0" },
+        { "fn-tap custom:auto:End", "0+End>!start 300*End>! 400-End>!stop 410.done 420=fn 430=0>free 440+End>! 450-End>! 500=fn 510=0>stop" },
+        { "option-auto custom:tap:opt+Space", "100=lopt>start 150+Space>!keep 190-Space>! 210=0 600+Esc>!cancel" },
         // Escape during a recording.
         { "option-auto", "100=lopt>start 200+Esc 210-Esc 1000+Esc>cancel 1300=0" },
         { "option-2x", "100=lopt 150=0 200=lopt 250=0>free 260+Esc>!cancel 270-Esc>! 280+Esc" },
+        // A long recording asks first. It goes on, and it needs no second press if the user goes on too.
+        { "option-2x", "100=lopt 150=0 200=lopt 250=0>free 6000.long 6010+Esc>!ask 6020-Esc>! 6500+Esc>!cancel" },
+        { "option-auto", "100=lopt>start 6000.long 6010+Esc>ask 6020-Esc 6500+Esc>cancel 6600=0" },
+        { "option-auto", "100=lopt>start 6000.long 6010+Esc>ask 6020-Esc 6500=0>stop" },
     };
     for (const auto & c : kCases) {
-        Bench b({ .dictation = *Binding::parse(c.dictation) });
+        Bench b({ .dictation = bindings(c.dictation) });
         CHECK_EQ(b.play(c.script), c.script);
         CHECK(!b.keys.reader.unseen);
     }
+}
+TEST("a dictation without a key belongs to the main shortcut") {
+    Bench b({ .dictation = bindings("fn custom:tap:End") });
+    CHECK_EQ(b.play("100+End>!free 110-End>! 200+End>!stop 210-End>! 220.done"), "100+End>!free 110-End>! 200+End>!stop 210-End>! 220.done");
+    b.dictation.start(true, {});
+    b.dictation.log.clear();
+    CHECK_EQ(b.shortcuts.dictation_keys().text(), "fn");
+    CHECK_EQ(b.play("300+End>! 310-End>! 400=fn>stop"), "300+End>! 310-End>! 400=fn>stop");
 }
 TEST("a custom key cancels, and Escape goes to the app") {
     Bench b({ .cancel = *CancelKey::parse("custom:F5"), .cancel_any_phase = true });
     CHECK_EQ(b.play("0+F5 5-F5 100=lopt>start 400+Esc 410-Esc 1000=0>stop 1010.text 1020+F5>!cancel 1030-F5>! 1040+F5"),
              "0+F5 5-F5 100=lopt>start 400+Esc 410-Esc 1000=0>stop 1010.text 1020+F5>!cancel 1030-F5>! 1040+F5");
+    constexpr auto kLong = "2000=lopt>start 2100.lock 2200=0 8000.long 8010+F5>!ask 8020-F5>! 8500+F5>!cancel";
+    CHECK_EQ(b.play(kLong), kLong);
 }
 TEST("the chord breaker follows a hold of ⌥ alone") {
     const auto broken = [](const char * keys, const char * script) {
-        Bench b({ .dictation = *Binding::parse(keys) });
+        Bench b({ .dictation = bindings(keys) });
         b.play(script);
         return b.keys.broken;
     };

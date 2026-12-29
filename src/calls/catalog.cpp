@@ -8,72 +8,160 @@
 namespace cex {
 namespace {
 
-constexpr std::string_view kTeams = "com.microsoft.teams2", kZoom = "us.zoom.xos", kSafari = "com.apple.Safari";
+constexpr std::string_view kTeams = "com.microsoft.teams2", kZoom = "us.zoom.xos", kFaceTime = "com.apple.FaceTime", kWhatsApp = "net.whatsapp.WhatsApp", kGather = "com.gather.GatherV2",
+                           kDiscord = "com.hnc.Discord", kTelegram = "ru.keepcoder.Telegram", kWebex = "com.webex.meetingmanager", kRoam = "inc.wonder.roam", kElement = "im.riot.app",
+                           kRingCentral = "com.ringcentral.glip", kDialpad = "com.electron.dialpad", kGoTo = "com.logmein.goto", k8x8 = "com.electron.8x8---virtual-office",
+                           kTencent = "com.tencent.meeting", kVooV = "com.tencent.tencentmeeting", kFeishu = "com.electron.lark", kLark = "com.larksuite.larkApp",
+                           kDingTalk = "com.alibaba.DingTalkMac", kWeCom = "com.tencent.WeWorkMac", kAircall = "io.aircall.workspace", kQuo = "ca.illusive.openphone", kSafari = "com.apple.Safari",
+                           kFirefox = "org.mozilla.firefox", kZen = "app.zen-browser.zen", kBrave = "com.brave.Browser", kMessenger = "messenger.com";
+
+// `notes`: the app also records voice notes, so it needs more time until its use of the microphone is a call.
+enum class Kind : uint8_t { calls, notes, browser };
 
 struct App {
-    std::string_view prefix, label, key = prefix;  // The prefix also finds the helper processes.
-    bool             browser = false;
+    std::string_view start, label;  // The start of the bundle id also finds the helper processes.
+    Kind             kind = Kind::calls;
+    std::string_view key  = start;
 };
 constexpr App kApps[] = {
-    { kSlackKey, "Slack huddles" },
-    { "anomaly.blood-slack", "Slack huddles", kSlackKey },
-    { kZoom, "Zoom" },
-    { "com.microsoft.teams", "Microsoft Teams", kTeams },
-    { "com.apple.FaceTime", "FaceTime" },
-    { "com.apple.avconferenced", "FaceTime", "com.apple.FaceTime" },
-    { "net.whatsapp.WhatsApp", "WhatsApp" },
-    { "com.gather.GatherV2", "Gather" },
-    { "com.hnc.Discord", "Discord" },
-    { "app.tuple.app", "Tuple" },
+    { kSlackKey, "Slack huddles", Kind::notes },
+    { "anomaly.blood-slack", "Slack huddles", Kind::notes, kSlackKey },
+    { "us.zoom.", "Zoom", Kind::calls, kZoom },
+    { "com.microsoft.teams", "Microsoft Teams", Kind::calls, kTeams },
+    { kFaceTime, "FaceTime" },
+    { "com.apple.avconferenced", "FaceTime", Kind::calls, kFaceTime },
+    { kWhatsApp, "WhatsApp" },
+    { "desktop.WhatsApp", "WhatsApp", Kind::calls, kWhatsApp },
+    { "com.gather.Gather", "Gather", Kind::calls, kGather },
+    { kDiscord, "Discord" },
+    { "dev.vencord.vesktop", "Discord", Kind::calls, kDiscord },
+    { "app.tuple.", "Tuple", Kind::calls, "app.tuple.app" },
     { "org.whispersystems.signal-desktop", "Signal" },
-    { "ru.keepcoder.Telegram", "Telegram" },
-    { "com.webex.meetingmanager", "Webex" },
-    { "Cisco-Systems.Spark", "Webex", "com.webex.meetingmanager" },
-    { "com.tencent.meeting", "Tencent Meeting" },
-    { "com.larksuite.larkApp", "Lark" },
-    { "inc.wonder.roam", "Roam" },
+    { kTelegram, "Telegram" },
+    { "com.tdesktop.Telegram", "Telegram", Kind::calls, kTelegram },
+    { "org.telegram.desktop", "Telegram", Kind::calls, kTelegram },
+    { kWebex, "Webex" },
+    { "Cisco-Systems.Spark", "Webex", Kind::calls, kWebex },
+    { "com.cisco.webexmeetingsapp", "Webex", Kind::calls, kWebex },
+    { kTencent, "Tencent Meeting" },
+    { kLark, "Lark" },
+    { "com.larksuite.macos.lark", "Lark", Kind::calls, kLark },
+    { kRoam, "Roam" },
     { "com.apple.mobilephone", "Phone" },
-    { .prefix = "com.brave.Browser", .label = "Brave", .browser = true },
-    { .prefix = "com.google.Chrome", .label = "Chrome", .browser = true },
-    { .prefix = "company.thebrowser.Browser", .label = "Arc", .browser = true },
-    { .prefix = kSafari, .label = "Safari", .browser = true },
-    { .prefix = "com.apple.WebKit", .label = "Safari", .key = kSafari, .browser = true },
-    { .prefix = "org.mozilla.firefox", .label = "Firefox", .browser = true },
-    { .prefix = "com.microsoft.edgemac", .label = "Edge", .browser = true },
-    { .prefix = "com.vivaldi.Vivaldi", .label = "Vivaldi", .browser = true },
-    { .prefix = "com.operasoftware.Opera", .label = "Opera", .browser = true },
-    { .prefix = "app.zen-browser.zen", .label = "Zen", .browser = true },
+    { "com.tencent.xinWeChat", "WeChat", Kind::notes },
+    { "jp.naver.line.mac", "LINE", Kind::notes },
+    { kElement, "Element", Kind::notes },
+    { kRingCentral, "RingCentral" },
+    { kDialpad, "Dialpad" },
+    { kGoTo, "GoTo" },
+    { k8x8, "8x8 Work" },
+    { kVooV, "VooV Meeting" },
+    { kFeishu, "Feishu", Kind::notes },
+    { "com.bytedance.lark", "Feishu", Kind::notes, kFeishu },
+    { kDingTalk, "DingTalk", Kind::notes },
+    { "com.alibaba.dingtalk-helper", "DingTalk", Kind::notes, kDingTalk },
+    { "com.dingtalk.mac", "DingTalk", Kind::notes, kDingTalk },
+    { "5ZSL2CJU2T.com.dingtalk.mac", "DingTalk", Kind::notes, kDingTalk },
+    { kWeCom, "WeCom", Kind::notes },
+    { "com.tencent.wework-helper", "WeCom", Kind::notes, kWeCom },
+    { "io.aircall", "Aircall", Kind::calls, kAircall },
+    { kQuo, "Quo" },
+    { "Mattermost.Desktop", "Mattermost", Kind::notes },
+    { "com.nextcloud.talk.mac", "Nextcloud Talk", Kind::notes },
+    { "com.viber.osx", "Viber", Kind::notes },
+    { "com.kakao.KakaoTalkMac", "KakaoTalk", Kind::notes },
+    { "com.vng.zalo", "Zalo", Kind::notes },
+    { kBrave, "Brave", Kind::browser },
+    { "com.google.Chrome", "Chrome", Kind::browser },
+    { "company.thebrowser.Browser", "Arc", Kind::browser },
+    { "company.thebrowser.dia", "Dia", Kind::browser },
+    { kSafari, "Safari", Kind::browser },
+    { "com.apple.WebKit", "Safari", Kind::browser, kSafari },
+    { kFirefox, "Firefox", Kind::browser },
+    { "org.mozilla.plugincontainer", "Firefox", Kind::browser, kFirefox },
+    { "com.microsoft.edgemac", "Edge", Kind::browser },
+    { "com.vivaldi.Vivaldi", "Vivaldi", Kind::browser },
+    { "com.operasoftware.Opera", "Opera", Kind::browser },
+    { "app.zen-browser.", "Zen", Kind::browser, kZen },
+    { "net.imput.helium", "Helium", Kind::browser },
+    { "com.ardia.browser", "Ardia", Kind::browser },
+    { "at.studio.AsideBrowser", "Aside", Kind::browser },
 };
 
+// The hosts of a service: only the one in the table, also those below it, or only those below it.
+enum class Hosts : uint8_t { one, all, below };
+
 struct Site {
-    std::string_view host, label, key = host;
-    std::string_view paths = "";  // The path starts with one of these words. "*" is any path, and "" is every page of the site.
-    bool             subdomains = false;
+    std::string_view host, label;
+    std::string_view key   = "";   // Empty: the host.
+    std::string_view paths = "";   // The path starts with one of these words. "*" is the name of a room, and "" is every page of the site.
+    Hosts            hosts = Hosts::one;
+    Kind             kind  = Kind::calls;
 };
-constexpr Site kSites[] = {
-    { .host = kMeetKey, .label = "Google Meet", .paths = "*" },
+constexpr std::string_view kZoomPaths = "j/ w/ wc/ s/ my/";
+constexpr Site             kSites[]   = {
+    { kMeetKey, "Google Meet", "", "*" },
     { "teams.microsoft.com", "Microsoft Teams", kTeams },
     { "teams.cloud.microsoft", "Microsoft Teams", kTeams },
     { "teams.live.com", "Microsoft Teams", kTeams },
-    { "zoom.us", "Zoom", kZoom, "j/ wc/ s/ my/", true },
-    { "zoom.com", "Zoom", kZoom, "j/ wc/ s/ my/", true },
-    { "app.slack.com", "Slack huddles", kSlackKey },
-    { "web.whatsapp.com", "WhatsApp", "net.whatsapp.WhatsApp" },
-    { "app.gather.town", "Gather", "com.gather.GatherV2" },
-    { "app.v2.gather.town", "Gather", "com.gather.GatherV2" },
-    { "discord.com", "Discord", "com.hnc.Discord" },
-    { "webex.com", "Webex", "com.webex.meetingmanager", "", true },
+    { "zoom.us", "Zoom", kZoom, kZoomPaths, Hosts::all },
+    { "zoom.com", "Zoom", kZoom, kZoomPaths, Hosts::all },
+    { "zoomgov.com", "Zoom", kZoom, kZoomPaths, Hosts::all },
+    { "app.slack.com", "Slack huddles", kSlackKey, "", Hosts::one, Kind::notes },
+    { "web.whatsapp.com", "WhatsApp", kWhatsApp },
+    { "app.gather.town", "Gather", kGather },
+    { "app.v2.gather.town", "Gather", kGather },
+    { "discord.com", "Discord", kDiscord },
+    { "webex.com", "Webex", kWebex, "", Hosts::all },
     { "banshee.app", "Banshee" },
     { "meet.jit.si", "Jitsi" },
     { "talk.brave.com", "Brave Talk" },
     { "facetime.apple.com", "FaceTime (web)" },
     { "voice.google.com", "Google Voice" },
-    { "messenger.com", "Messenger" },
-    { "ro.am", "Roam", "inc.wonder.roam" },
-    { .host = "whereby.com", .label = "Whereby", .paths = "*", .subdomains = true },
-    { .host = "daily.co", .label = "Daily", .paths = "*", .subdomains = true },
-    { .host = "cal.com", .label = "Cal Video", .paths = "video/" },
+    { kMessenger, "Messenger" },
+    { "facebook.com", "Messenger", kMessenger, "messages/" },
+    { "m.facebook.com", "Messenger", kMessenger, "messages/" },
+    { "ro.am", "Roam", kRoam },
+    { "whereby.com", "Whereby", "", "*", Hosts::all },
+    { "daily.co", "Daily", "", "*", Hosts::below },
+    { "cal.com", "Cal Video", "", "video/" },
+    { "app.cal.com", "Cal Video", "cal.com", "video/" },
+    { "chat.google.com", "Google Chat", "", "", Hosts::one, Kind::notes },
+    { "mail.google.com", "Google Chat", "chat.google.com", "chat", Hosts::one, Kind::notes },
+    { "web.groupme.com", "GroupMe", "", "", Hosts::one, Kind::notes },
+    { "call.element.io", "Element", kElement, "*" },
+    { "v.ringcentral.com", "RingCentral", kRingCentral, "join/" },
+    { "app.ringcentral.com", "RingCentral", kRingCentral },
+    { "meetings.dialpad.com", "Dialpad", kDialpad, "*" },
+    { "app.goto.com", "GoTo", kGoTo },
+    { "meet.goto.com", "GoTo", kGoTo, "*" },
+    { "global.gotomeeting.com", "GoTo", kGoTo, "join/" },
+    { "8x8.vc", "8x8 Work", k8x8, "*" },
+    { "work.8x8.com", "8x8 Work", k8x8 },
+    { "meeting.tencent.com", "Tencent Meeting", kTencent, "j/ dm/" },
+    { "voovmeeting.com", "VooV Meeting", kVooV, "dm/" },
+    { "vc.feishu.cn", "Feishu", kFeishu, "j/" },
+    { "meetings.feishu.cn", "Feishu", kFeishu, "*" },
+    { "meetings.larksuite.com", "Lark", kLark, "*" },
+    { "larksuite.com", "Lark", kLark, "j/", Hosts::all },
+    { "meeting.dingtalk.com", "DingTalk", kDingTalk, "app/room" },
+    { "workspace.aircall.io", "Aircall", kAircall },
+    { "phone.aircall.io", "Aircall", kAircall },
+    { "my.quo.com", "Quo", kQuo },
+    { "my.openphone.com", "Quo", kQuo },
+    { "meet.livekit.io", "LiveKit Meet", "", "rooms/ custom" },
+    { "doxy.me", "Doxy.me", "", "*", Hosts::all },
+    { "video.simplepractice.com", "SimplePractice", "", "*" },
+    { "app.gong.io", "Gong", "gong.io", "", Hosts::below },
+    { "app.coderpad.io", "CoderPad", "", "*" },
+    { "app.karat.io", "Karat", "", "*" },
+    // Each school and each company has its own host.
+    { "", "BigBlueButton", "", "html5client/join html5client/guestwait", Hosts::all },
 };
+// These pages have a place for the name of a room, but they are not calls. The first word of a host can be one of them too.
+constexpr std::string_view kNoRooms = "_meet about account api assets auth billing blog connection-test css dashboard docs en enterprise error features help helpcenter images information js landing libs login new "
+                                      "org pads patients premium pricing privacy providers questions register screen settings sign-in sign-up sign_in signin signup site sounds static status support "
+                                      "terms tokens user users v2 welcome widget";
 
 // The host in lowercase without "www.", and the path without the slashes at its ends.
 struct Address {
@@ -83,14 +171,14 @@ std::optional<Address> parse_url(std::string_view url) {
     const std::string s     = lower_ascii(trim(url));
     const size_t      start = s.starts_with("https://") ? 8 : s.starts_with("http://") ? 7 : 0;
     if (!start) return {};
-    const size_t     end  = std::min(s.find_first_of("/?#", start), s.size());
+    const size_t     end  = std::min(s.find_first_of("/\\?#", start), s.size());  // A browser reads "\" as "/".
     std::string_view host = std::string_view(s).substr(start, end - start), path = std::string_view(s).substr(end);
     host.remove_prefix(host.rfind('@') + 1);  // `npos + 1` is 0.
     if (host.starts_with('[')) return {};
     host = host.substr(0, host.find(':'));
     while (host.ends_with('.')) host.remove_suffix(1);
     if (host.starts_with("www.")) host.remove_prefix(4);
-    if (host.empty() || std::ranges::any_of(host, [](unsigned char c) { return c <= ' ' || c == '\\' || c == ';' || c == '|'; })) return {};
+    if (host.empty() || std::ranges::any_of(host, [](unsigned char c) { return c <= ' ' || c == ';' || c == '|'; })) return {};
     path = path.substr(0, path.find_first_of("?#"));
     while (path.starts_with('/')) path.remove_prefix(1);
     while (path.ends_with('/')) path.remove_suffix(1);
@@ -98,14 +186,13 @@ std::optional<Address> parse_url(std::string_view url) {
 }
 
 const Site * find_site(const Address & a) {
+    const auto word    = [](std::string_view text, char end) { return text.substr(0, text.find(end)); };
+    const auto room    = [](std::string_view name) { return !name.empty() && !std::ranges::contains(split_words(kNoRooms), name); };
     const auto matches = [&](const Site & s) {
-        const bool below = a.host.size() > s.host.size() && a.host.ends_with(s.host) && a.host[a.host.size() - s.host.size() - 1] == '.';
-        if (a.host != s.host && !(s.subdomains && below)) return false;
-        if (s.paths.empty()) return true;
-        if (s.paths != "*") return std::ranges::any_of(split_words(s.paths), [&](std::string_view p) { return a.path.starts_with(p); });
-        // The start pages of a service are not calls.
-        if (s.host == kMeetKey && (a.path == "landing" || a.path == "new")) return false;
-        return !a.path.empty() && (s.host != "daily.co" || below);
+        const bool same  = a.host == s.host, under = s.host.empty() || a.host.ends_with('.' + std::string(s.host));
+        if (!(same && s.hosts != Hosts::below) && !(under && s.hosts != Hosts::one)) return false;
+        if (s.paths == "*") return room(word(a.path, '/')) && (same || room(word(a.host, '.')));
+        return s.paths.empty() || std::ranges::any_of(split_words(s.paths), [&](std::string_view p) { return a.path.starts_with(p); });
     };
     const auto it = std::ranges::find_if(kSites, matches);
     return it == std::end(kSites) ? nullptr : &*it;
@@ -127,8 +214,11 @@ bool is_meet_code(std::string_view s) {
     return std::ranges::equal(s, kShape, [](char c, char shape) { return shape == '-' ? c == '-' : is_alpha(c); });
 }
 
-// Microsoft Teams had two web pages with keys of their own in older versions.
-std::string_view rule_key(std::string_view key) { return key == "teams.live.com" || key == "teams.microsoft.com" ? kTeams : key; }
+// Older versions had two keys for the pages of Microsoft Teams, and they saved the rule for all browsers with the key of Brave.
+std::string_view rule_key(std::string_view key, std::string_view label = "") {
+    return key == "teams.live.com" || key == "teams.microsoft.com" ? kTeams : key == kBrave && label == kBrowserCalls ? kBrowserCalls : key;
+}
+std::string_view key_of(const MeetingApp & rule) { return rule_key(rule.key, rule.label); }
 
 }  // namespace
 
@@ -136,7 +226,10 @@ std::string Call::headline() const { return key == kSlackKey ? "Slack huddle det
 
 std::optional<Call> call_of_app(std::string_view bundle_id) {
     for (const App & a : kApps)
-        if (bundle_id.starts_with(a.prefix)) return Call{ .key = std::string(a.key), .label = std::string(a.label), .browser = std::string(a.browser ? a.key : ""), .known = !a.browser };
+        if (starts_ascii(bundle_id, a.start)) {
+            const bool browser = a.kind == Kind::browser;
+            return Call{ .key = std::string(a.key), .label = std::string(a.label), .browser = std::string(browser ? a.key : ""), .known = !browser, .notes = a.kind == Kind::notes };
+        }
     return {};
 }
 
@@ -153,9 +246,11 @@ Call call_on_page(Call call, const Page & page) {
     const std::string_view name    = meet_name(page.title);
     if (address) {
         const Site * const site = find_site(*address);
-        call.key                = site ? site->key : address->host;
-        call.label              = site ? site->label : address->host;
-        call.known              = site != nullptr;
+        call.key = call.label = address->host;
+        if (site && !site->host.empty()) call.key = site->key.empty() ? site->host : site->key;
+        if (site) call.label = site->label;
+        call.known = site != nullptr;
+        call.notes = site && site->kind == Kind::notes;
     } else if (!name.empty()) {
         call.key = kMeetKey, call.label = "Google Meet", call.known = true;
     }
@@ -175,17 +270,34 @@ Page call_page(std::span<const std::string> urls, std::span<const std::string> t
     return { best(urls, calls), best(titles, [](const std::string & title) { return !meet_name(title).empty(); }) };
 }
 
-MeetingPolicy policy_of(const Settings & s, std::string_view key) {
-    const auto it = std::ranges::find(s.meetings_providers, rule_key(key), [](const MeetingApp & a) { return rule_key(a.key); });
-    return it == s.meetings_providers.end() ? s.meetings_policy : it->policy;
+std::string call_link(std::string_view text) {
+    const auto ends = [](char c) { return static_cast<unsigned char>(c) <= ' ' || c == 0x7f || std::string_view("<>\"'()[]{}|\\^`").contains(c); };
+    for (size_t at = 0; (at = find_ascii(text, "http", at)) != std::string::npos; ++at) {
+        std::string_view url = text.substr(at);
+        url                  = url.substr(0, static_cast<size_t>(std::ranges::find_if(url, ends) - url.begin()));
+        while (std::string_view(".,;:!?").contains(url.back())) url.remove_suffix(1);
+        if (const auto a = parse_url(url); a && find_site(*a)) return std::string(url);
+    }
+    return {};
+}
+
+const MeetingApp * rule_of(const Settings & s, std::string_view key) {
+    const auto it = std::ranges::find(s.meetings_providers, rule_key(key), key_of);
+    return it == s.meetings_providers.end() ? nullptr : &*it;
+}
+MeetingPolicy policy_of(const Settings & s, const Call & call) {
+    if (const auto * own = rule_of(s, call.key)) return own->policy;
+    const auto * all = call.browser.empty() ? nullptr : rule_of(s, kBrowserCalls);
+    if (!all) return s.meetings_policy;
+    return all->policy == MeetingPolicy::always_record && !call.known ? MeetingPolicy::ask : all->policy;
 }
 void set_policy(Settings & s, const std::string & key, const std::string & label, MeetingPolicy policy) {
     const MeetingApp rule{ std::string(rule_key(key)), label, policy };
     auto &           all = s.meetings_providers;
-    const auto       it  = std::ranges::find(all, rule.key, [](const MeetingApp & a) { return rule_key(a.key); });
+    const auto       it  = std::ranges::find(all, rule.key, key_of);
     if (it == all.end()) return all.push_back(rule);
     *it = rule;
-    all.erase(std::remove_if(std::next(it), all.end(), [&](const MeetingApp & a) { return rule_key(a.key) == rule.key; }), all.end());
+    all.erase(std::remove_if(std::next(it), all.end(), [&](const MeetingApp & a) { return key_of(a) == rule.key; }), all.end());
 }
 void set_default_policy(Settings & s, MeetingPolicy policy) {
     for (MeetingApp & a : s.meetings_providers)

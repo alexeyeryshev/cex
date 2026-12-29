@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Writes the results in bench/results into the README, between the comments `<!-- results -->`, `<!-- rest -->`,
-`<!-- dictation -->`, and `<!-- accuracy -->`.
+"""Writes the results in bench/results into the documents, between two comments with the name of the table: the table `short`
+into the README, and the tables `results`, `rest`, `dictation`, and `accuracy` into docs/BENCHMARKS.md.
 
 The numbers of the post are from https://x.com/kitlangton/status/2136945304448733466 (26 December 2026).
 Usage: table.py [--print] [FOLDER]     FOLDER has final.json and rest.json (bench.py), warm.json and warm-rest.json (warm.py),
@@ -50,6 +50,11 @@ ROWS = [  # Name, the numbers of the post for Rust and Blood, how to write our n
     ("Linked system libraries", "70", "32", number, lambda i: get(size, i, "system_libraries")),
     ("Release build (3)", "351 s", "54 s", lambda x: f"{x:.0f} s", lambda i: get(build, i, "wall_s")),
 ]
+SHORT = {  # The rows of the picture with their names there. poster.py has the same ones.
+    "App bundle": "App bundle", "Executable files": "Executable code", "DMG": "DMG", "Update ZIP": "Update ZIP", "Linked system libraries": "Linked libraries",
+    "Idle app, memory (2)": "Idle memory", "Idle app, peak at the start (2)": "Peak memory at start", "Idle app, threads (2)": "Idle threads",
+    "Transcribe 11.8 s of audio": "Transcribe 11.8 s", "Transcribe 58.8 s of audio": "Transcribe 58.8 s",
+    "History search with results": "Search, hit", "History search without results": "Search, miss"}
 def table(head, rows): return "\n".join(["| " + " | ".join(r) + " |" for r in (head, ["---"] + ["---:"] * (len(head) - 1), *rows)])
 
 def cells(write, find):  # The best value is bold, and so is a value that looks the same.
@@ -57,6 +62,14 @@ def cells(write, find):  # The best value is bold, and so is a value that looks 
     known = [x for x in values if x is not None]
     best = write(min(known)) if len(known) > 1 else None
     return ["–" if x is None else f"**{best}**" if write(x) == best else write(x) for x in values]
+
+def short():
+    factor = lambda other, own: f"{other / own:.1f}×"
+    known  = {name: (write, [find(i) for i in IMPLS]) for name, _, _, write, find in ROWS}
+    rows   = [(label, *known[name]) for name, label in SHORT.items()]
+    rows.append(("Word error rate", lambda x: f"{x:.2f} %", [load("accuracy.json")[i]["error_rate"] for i in IMPLS]))
+    return table(["", "Rust", "Blood", "Cex", "Cex vs Rust", "Cex vs Blood"],
+                 [[name, write(rust), write(blood), f"**{write(cex)}**", factor(rust, cex), factor(blood, cex)] for name, write, (rust, blood, cex) in rows])
 
 def results():
     return table(["", "Post: Rust", "Post: Blood", "Rust", "Blood", "Cex"],
@@ -79,11 +92,12 @@ def accuracy():
     return table(["", "Files", "Word error rate", "Files with other words than the engine", "Files with another text"],
                  [[names[i], f"{r['files']:,}", f"{r['error_rate']:.3f} %", str(r["other_words"]), str(r["other_text"])] for i in names if (r := data.get(i))])
 
-parts = dict(results=results(), rest=rest(), dictation=dictation(), accuracy=accuracy())
-if "--print" in sys.argv: sys.exit(print("\n\n".join(parts.values())))
-readme = os.path.join(here, "..", "README.md")
-text = open(readme).read()
-for name, part in parts.items():
-    text, found = re.subn(rf"(<!-- {name} -->\n).*?(<!-- /{name} -->)", lambda m: m[1] + part + "\n" + m[2], text, flags=re.S)
-    if found != 1: sys.exit(f"the README has no place for {name}")
-open(readme, "w").write(text)
+DOCUMENTS = {"README.md": dict(short=short()), "docs/BENCHMARKS.md": dict(results=results(), rest=rest(), dictation=dictation(), accuracy=accuracy())}
+if "--print" in sys.argv: sys.exit(print("\n\n".join(part for parts in DOCUMENTS.values() for part in parts.values())))
+for document, parts in DOCUMENTS.items():
+    path = os.path.join(here, "..", document)
+    text = open(path).read()
+    for name, part in parts.items():
+        text, found = re.subn(rf"(<!-- {name} -->\n).*?(<!-- /{name} -->)", lambda m: m[1] + part + "\n" + m[2], text, flags=re.S)
+        if found != 1: sys.exit(f"{document} has no place for {name}")
+    open(path, "w").write(text)

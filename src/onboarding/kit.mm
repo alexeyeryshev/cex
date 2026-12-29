@@ -22,6 +22,18 @@ constexpr Look make_look(bool dark) {
         .title = type::make(26, 32, dark ? 550 : 600, -.35f), .name = type::make(13, 20, dark ? 560 : 600, -.04f),
     };
 }
+// Gold on brown, or on white. The embers are gold too.
+constexpr Look make_holy(bool dark) {
+    const auto c = [dark](uint32_t in_dark, uint32_t in_light) { return ui::rgb(dark ? in_dark : in_light); };
+    Look       l = make_look(dark);
+    l.base = c(0x1d1209, 0xffffff), l.page = c(0x0d0905, 0xf8f6f1), l.raised = c(0x22160b, 0xffffff), l.line = c(0x38260f, 0xdfd6c6);
+    l.layer1 = c(0x2c1d0e, 0xfaf8f3), l.layer2 = c(0x382613, 0xf4f0e7), l.layer3 = c(0x473119, 0xeee9de), l.layer4 = c(0x6a4e2c, 0xdcd4c4);
+    l.text = c(0xfbf0da, 0x1e1509), l.muted = c(0xc2aa83, 0x625442), l.faint = c(0xa48b65, 0x6e604b), l.strong = c(0xf4e4c2, 0x1e1509), l.icon = c(0xe6d2a8, 0x44372a);
+    l.accent = l.contrast = c(0xd9a136, 0xc99426), l.on_accent = l.on_contrast = ui::rgb(0x231404), l.focus = c(0xffd982, 0xb07a14);
+    l.ember = c(0xf0ae3c, 0xd8920f), l.ember_top = c(0xfff4d6, 0xc27a00), l.ember_high = c(0xffd982, 0xa56400), l.ember_low = c(0x754212, 0xf6dba0);
+    l.title.font = { .size = 27, .cinzel = true }, l.holy = true;
+    return l;
+}
 
 void add_box(CGContextRef cg, CGRect r, float radius) {
     const CGFloat corner = std::min({ static_cast<CGFloat>(radius), r.size.width / 2, r.size.height / 2 });
@@ -165,9 +177,9 @@ float light_like(Color on, Color ink, float cover) {
     return from == to ? cover : (light_of(std::lerp(from, to, clamp01(cover))) - light_of(from)) / (light_of(to) - light_of(from));
 }
 
-const Look & look(bool dark) {
-    static constexpr Look kDark = make_look(true), kLight = make_look(false);
-    return dark ? kDark : kLight;
+const Look & look(bool dark, Skin skin) {
+    static constexpr Look kLooks[]{ make_look(true), make_look(false), make_holy(true), make_holy(false) };
+    return kLooks[(skin == Skin::holy ? 2 : 0) + (dark ? 0 : 1)];
 }
 Hue Look::hue(Tint t) const {
     static constexpr uint32_t kHues[][6]{
@@ -301,6 +313,16 @@ void Pen::text(Point at, std::string_view s, const Type & t, Color ink, Align al
 }
 void Pen::say(Point at, std::string_view s, const Type & t, Color ink, Align align, ui::Here here) {
     text(at, s, t, ink, align);
+    tell(at, s, t, align, here);
+}
+void Pen::title(Point at, std::string_view s, Align align, ui::Here here) {
+    if (!c.holy) return say(at, s, c.title, c.text, align, here);
+    const auto [top, bottom] = ui::title_gold(c.dark);
+    const float w            = width(s, c.title) + 2;
+    ui.canvas().text({ at.x - w * (align == Align::left ? 0 : align == Align::center ? 0.5f : 1), at.y, w, c.title.line }, s, c.title.font, ui::Gradient{ toned(top), toned(bottom) }, align);
+    tell(at, s, c.title, align, here);
+}
+void Pen::tell(Point at, std::string_view s, const Type & t, Align align, ui::Here here) {
     if (s.empty() || !ui.drawing()) return;
     const float w = width(s, t);
     touch({ at.x - w * (align == Align::left ? 0 : align == Align::center ? 0.5f : 1), at.y, w, t.line }, { .label = s, .role = "text", .enabled = false }, here);
@@ -381,7 +403,7 @@ bool Pen::button(Point at, std::string_view label, const ButtonLook & b, std::op
         lift(r, b.radius, Lift::contrast, back);
         const Color face = mix(c.contrast, c.dark ? ui::kBlack : ui::kWhite, t.press ? (c.dark ? .4f : .24f) : t.hover ? (c.dark ? .24f : .122f) : 0);
         shade(r, mix(face, ui::kWhite, .2f), face, b.radius);
-        ink = ui::kWhite;
+        ink = c.on_contrast;
     } else if (b.kind == Kind::neutral) {
         lift(r, b.radius, Lift::neutral, back);
         fill(r, c.line_on(c.dark ? mix(back, ui::kWhite, .059f) : ui::kWhite, over), b.radius);
@@ -401,7 +423,7 @@ void Pen::radio(Point at, bool on) {
     shade(r, c.line_on(top, .2f), c.line_on(c.accent, .2f), 8);
     shade(r.inset(0.5f), top, c.accent, 7.5f);
     cast(r.inset(5), 3, { { .5f, 1, .3f } }, ui::kBlack);
-    fill(r.inset(5), ui::kWhite, 3);
+    fill(r.inset(5), c.on_accent, 3);
 }
 void Pen::badge(Point right, std::string_view label) {
     const float w = 8 + width(label, type::small_strong);

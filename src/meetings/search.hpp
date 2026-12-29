@@ -31,15 +31,12 @@ class MeetingIndex {
         std::string speaker, snippet;
         int64_t     start_ms = 0, end_ms = 0;
     };
-    struct Use {
-        uint32_t passage = 0, count = 0;
-    };
     void add(Passage passage, std::string_view text);
 
-    std::vector<std::pair<std::string, std::string>>  meetings_;  // The ids and the titles.
-    std::vector<Passage>                              passages_;
-    std::unordered_map<std::string, std::vector<Use>> words_;
-    size_t                                            total_words_ = 0;
+    std::vector<std::pair<std::string, std::string>> meetings_;  // The ids and the titles.
+    std::vector<Passage>                             passages_;
+    std::unordered_map<std::string, uint32_t>        numbers_;  // Each different word has a number.
+    std::vector<uint32_t>                            words_;    // The numbers of all words, one passage after the other.
 };
 
 }  // namespace cex

@@ -48,6 +48,14 @@ std::vector<AppInfo> running_apps() {
     return out;
 }
 
+std::optional<AppInfo> running_app(std::span<const std::string_view> bundle_ids) {
+    for (const auto id : bundle_ids)
+        for (NSRunningApplication * app in [NSRunningApplication runningApplicationsWithBundleIdentifier:ns(id)])
+            if (!app.terminated) return info(app);
+    return {};
+}
+void quit_app(int pid) { [[NSRunningApplication runningApplicationWithProcessIdentifier:pid] terminate]; }
+
 std::string app_name(const std::string & bundle_id) {
     // The short names that people use, also for apps of another Mac.
     static constexpr std::pair<std::string_view, std::string_view> kKnown[] = {

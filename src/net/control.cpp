@@ -29,7 +29,7 @@ Task<std::string> answer(const Commands & commands, std::string line) {
     co_return (framed ? reply ? "ok\n" : "err\n" : "") + text;
 }
 
-Task<> serve(const Commands & commands, Fd client, std::stop_token stop) {
+Task<> serve_client(const Commands & commands, Fd client, std::stop_token stop) {
     uid_t user  = 0;
     gid_t group = 0;
     if (::getpeereid(client.fd, &user, &group) != 0 || user != ::geteuid()) co_return;
@@ -58,7 +58,7 @@ Task<Reply> Commands::run(std::string request) const {
     co_return fail("unknown command ({})", names);
 }
 
-Result<ControlServer> ControlServer::open(const std::string & path, const Commands & commands) {
+Result<ControlServer> ControlServer::open(const std::string & path) {
     const auto address = address_of(path);
     if (!address) return fail("the path of the control socket is not valid: {}", path);
     if (auto made = make_folders(folder_of(path)); !made) return std::unexpected(made.error());
@@ -78,16 +78,20 @@ Result<ControlServer> ControlServer::open(const std::string & path, const Comman
         return os_error("open", path);
     auto socket = OwnedFile::take(path);
     if (!socket) return std::unexpected(socket.error());
-
-    ControlServer server(std::move(lock), std::move(*socket));
-    accept_clients(std::move(listener), server.stop_.get_token(), [&commands, stop = server.stop_.get_token()](Fd client) { return serve(commands, std::move(client), stop); });
-    return server;
+    return ControlServer(std::move(lock), std::move(*socket), std::move(listener));
+}
+void ControlServer::serve(const Commands & commands) {
+    accept_clients(std::move(listener_), stop_.get_token(), [&commands, stop = stop_.get_token()](Fd client) { return serve_client(commands, std::move(client), stop); });
 }
 
 Answer ask_app(const std::string & path, std::string_view request, std::chrono::milliseconds time) {
     const auto address = address_of(path);
     const Fd   s       = make_socket(AF_UNIX);
     if (!address || !s || ::connect(s.fd, reinterpret_cast<const sockaddr *>(&*address), sizeof *address) != 0) return {};
+
+    pid_t     pid  = 0;
+    socklen_t size = sizeof pid;
+    ::getsockopt(s.fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size);
 
     const auto end  = Clock::now() + time;
     const auto wait = [&](short events) {
@@ -99,19 +103,19 @@ Answer ask_app(const std::string & path, std::string_view request, std::chrono::
     for (std::string_view left = message; !left.empty();) {
         const ssize_t n = ::write(s.fd, left.data(), left.size());
         if (n > 0) left.remove_prefix(static_cast<size_t>(n));
-        else if (!wait(POLLOUT)) return { Answer::no_answer, {} };
+        else if (!wait(POLLOUT)) return { Answer::no_answer, {}, pid };
     }
     std::string text;
     for (ssize_t n = 1; n != 0;) {
         char part[16 * 1024];
-        if (!wait(POLLIN)) return { Answer::no_answer, {} };
+        if (!wait(POLLIN)) return { Answer::no_answer, {}, pid };
         n = ::read(s.fd, part, sizeof part);
         if (n > 0) text.append(part, static_cast<size_t>(n));
-        else if (n < 0 && errno != EAGAIN && errno != EINTR) return { Answer::no_answer, {} };
+        else if (n < 0 && errno != EAGAIN && errno != EINTR) return { Answer::no_answer, {}, pid };
     }
-    if (text.starts_with("ok\n")) return { Answer::ok, text.substr(3) };
-    if (text.starts_with("err\nerr ")) return { Answer::error, text.substr(8) };
-    return { Answer::no_answer, {} };
+    if (text.starts_with("ok\n")) return { Answer::ok, text.substr(3), pid };
+    if (text.starts_with("err\nerr ")) return { Answer::error, text.substr(8), pid };
+    return { Answer::no_answer, {}, pid };
 }
 
 }  // namespace cex

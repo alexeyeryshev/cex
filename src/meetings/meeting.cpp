@@ -136,13 +136,15 @@ uint32_t id_number(std::string_view id, char prefix) {
 }
 
 std::vector<std::string> spoken_words(std::string_view text) {
-    const auto same_kind = [](char a, char b) {
-        const auto in_word = [](char c) { return is_alnum(c) || static_cast<unsigned char>(c) >= 0x80; };
-        return in_word(a) && in_word(b);
-    };
-    return lower(text) | std::views::chunk_by(same_kind)
-         | std::views::filter([](const auto & run) { return is_alnum(*run.begin()) || static_cast<unsigned char>(*run.begin()) >= 0x80; })
-         | std::views::transform([](const auto & run) { return std::string(run.begin(), run.end()); }) | std::ranges::to<std::vector>();
+    const auto               in_word = [](char c) { return is_alnum(c) || static_cast<unsigned char>(c) >= 0x80; };
+    const std::string        all     = lower(text);
+    std::vector<std::string> words;
+    for (auto end = all.begin();;) {
+        const auto begin = std::find_if(end, all.end(), in_word);
+        if (begin == all.end()) return words;
+        end = std::find_if_not(begin, all.end(), in_word);
+        words.emplace_back(begin, end);
+    }
 }
 
 }  // namespace cex

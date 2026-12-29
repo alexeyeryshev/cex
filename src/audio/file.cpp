@@ -43,6 +43,18 @@ std::optional<std::vector<float>> read_plain_wav(const uint8_t * p, size_t size)
     }
     return {};
 }
+std::optional<std::vector<float>> read_plain_wav(const std::string & path) {
+    const Fd    file(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+    struct stat st{};
+    char        head[4] = {};
+    if (!file || ::fstat(file.fd, &st) || !S_ISREG(st.st_mode) || ::pread(file.fd, head, 4, 0) != 4 || std::memcmp(head, "RIFF", 4)) return {};
+    // A read is faster than a map here, because the samples are used one time.
+    const auto size  = static_cast<size_t>(std::min<off_t>(st.st_size, UINT32_MAX));
+    const auto bytes = std::make_unique_for_overwrite<uint8_t[]>(size);
+    size_t     got   = 0;
+    for (ssize_t n; got < size && (n = ::pread(file.fd, bytes.get() + got, size - got, static_cast<off_t>(got))) > 0;) got += static_cast<size_t>(n);
+    return read_plain_wav(bytes.get(), got);
+}
 
 }  // namespace
 
@@ -54,7 +66,15 @@ Result<AudioReader> AudioReader::open(const std::string & path) {
     if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return error;  // macOS waits for the writer of a pipe.
     const Cf<CFURLRef> url(CFURLCreateFromFileSystemRepresentation(nullptr, reinterpret_cast<const UInt8 *>(path.data()), std::ssize(path), false));
     AudioReader        reader;
-    if (!url || ExtAudioFileOpenURL(url.get(), std::out_ptr(reader.file_))) return error;
+    if (!url) return error;
+    if (ExtAudioFileOpenURL(url.get(), std::out_ptr(reader.file_))) {
+        // If a program stopped before it wrote the size of its WAV file, macOS refuses the file.
+        auto pcm = read_plain_wav(path);
+        if (!pcm || pcm->empty()) return error;
+        reader.size_ = pcm->size(), reader.rate_ = kSampleRate, reader.channels_ = 1;
+        reader.rest_ = std::move(*pcm), reader.end_ = true;
+        return reader;
+    }
 
     AudioStreamBasicDescription format{};
     SInt64                      frames = 0;
@@ -106,24 +126,14 @@ Result<std::vector<float>> AudioReader::read(size_t samples) {
     return fill(samples).transform([&] { return take(std::min(samples, rest_.size())); });
 }
 Result<std::vector<float>> AudioReader::next(size_t window) {
-    return fill(window).transform([&] {
+    return fill(2 * window).transform([&] {  // Near the end, the length of the rest decides about the cut.
         const auto parts = split_audio(rest_, window);
         return take(parts.empty() ? 0 : parts[0].size());
     });
 }
 
 Result<std::vector<float>> read_audio(const std::string & path) {
-    const Fd    file(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
-    struct stat st{};
-    char        head[4] = {};
-    if (file && ::fstat(file.fd, &st) == 0 && S_ISREG(st.st_mode) && ::pread(file.fd, head, 4, 0) == 4 && !std::memcmp(head, "RIFF", 4)) {
-        // A read is faster than a map here, because the samples are used one time.
-        const auto size  = static_cast<size_t>(std::min<off_t>(st.st_size, UINT32_MAX));
-        const auto bytes = std::make_unique_for_overwrite<uint8_t[]>(size);
-        size_t     got   = 0;
-        for (ssize_t n; got < size && (n = ::pread(file.fd, bytes.get() + got, size - got, static_cast<off_t>(got))) > 0;) got += static_cast<size_t>(n);
-        if (auto pcm = read_plain_wav(bytes.get(), got)) return std::move(*pcm);
-    }
+    if (auto pcm = read_plain_wav(path)) return std::move(*pcm);
     return AudioReader::open(path).and_then([](AudioReader reader) { return reader.read(SIZE_MAX); });
 }
 

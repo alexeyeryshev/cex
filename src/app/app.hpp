@@ -27,6 +27,7 @@
 #include "../recording/session.hpp"
 #include "../router/picker.hpp"
 #include "../scripting/scripting.hpp"
+#include "../system/presence.hpp"
 #include "../window/main_window.hpp"
 #include "process.hpp"
 
@@ -102,6 +103,7 @@ class App : NoCopy {
     SettingsStore settings_{ data_path("settings.json") };
     HistoryStore  history_{ data_path("history.cexlog"), data_path("recordings") };
     Permissions   permissions_;
+    Presence      presence_;
 
     // From the key to the text.
     Models                     models_{ settings_ };
@@ -152,7 +154,7 @@ class App : NoCopy {
 
     bool                      quits_ = false;
     Clock::time_point         pruned_;
-    Timer                     quit_timer_;
+    Timer                     quit_timer_, dock_timer_;
     std::vector<Subscription> links_;
     Alive                     alive_;
 };

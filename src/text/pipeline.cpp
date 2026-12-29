@@ -137,7 +137,7 @@ TextAction finish_transcript(std::string_view cleaned, const Settings & s, const
     if (s.signature_enabled) steps::sign(t, s.signature_text, s.signature_same_line);
     if (t.empty()) return { .kind = TextAction::Kind::nothing };
 
-    TextAction action{ .text = t, .send = mode.send || sends_after_paste(s, target.bundle_id), .record = std::move(t) };
+    TextAction action{ .text = std::move(t), .send = mode.send || sends_after_paste(s, target.bundle_id) };
     keep_space(action.text, [&] {
         if (mode != Mode{}) {
             if (steps::replace(action.text, steps::rules_of(mode.replacements))) steps::collapse_spaces(action.text);

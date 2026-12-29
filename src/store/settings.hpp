@@ -10,13 +10,13 @@
 
 namespace cex {
 
-enum class Skin : uint8_t { standard, blood };
+enum class Skin : uint8_t { holy, standard, blood };
 enum class Appearance : uint8_t { dark, light, system };
-enum class AppIcon : uint8_t { ruby, classic, garnet, capillary, eclipse };
+enum class AppIcon : uint8_t { grail, ruby, classic, garnet, capillary, eclipse };
 enum class Scope : uint8_t { hex_pearl, hex_ember, ghost_matrix, silk_braid, horizon_line };
 enum class HudMotion : uint8_t { glass_sonar, glass_melt, glass_tuck, orb, comet, heartbeat, cathode, sonar, prism, aperture, pendulum, quiet };
 enum class HudAnchor : uint8_t { automatic, bottom, top, notch };
-enum class Rim : uint8_t { sanguine, garnet, flare, pearl, split, prism };
+enum class Rim : uint8_t { sanguine, garnet, flare, pearl, split, prism, grail };
 enum class Sound : uint8_t { off, taptic, felt, drop, whisper, soft, thock, kalimba, wood, analog, click, classic, subtle };
 enum class OtherAudio : uint8_t { nothing, duck, muffle, mute, pause };  // What happens to music during a dictation.
 enum class Device : uint8_t { automatic, metal, cpu };
@@ -26,10 +26,10 @@ enum class Corner : uint8_t { top_left, top_right, bottom_left, bottom_right };
 enum class ImageFormat : uint8_t { png, jpeg };
 enum class VideoCodec : uint8_t { h264, hevc };
 
-template <> inline constexpr auto kNames<Skin>       = names<Skin>({ { Skin::standard, "standard" }, { Skin::blood, "blood" } });
+template <> inline constexpr auto kNames<Skin>       = names<Skin>({ { Skin::holy, "holy" }, { Skin::standard, "standard" }, { Skin::blood, "blood" } });
 template <> inline constexpr auto kNames<Appearance> = names<Appearance>({ { Appearance::dark, "dark" }, { Appearance::light, "light" }, { Appearance::system, "system" }, { Appearance::system, "auto" } });
 template <> inline constexpr auto kNames<AppIcon> =
-    names<AppIcon>({ { AppIcon::ruby, "ruby" }, { AppIcon::classic, "classic" }, { AppIcon::garnet, "garnet" }, { AppIcon::capillary, "capillary" }, { AppIcon::eclipse, "eclipse" } });
+    names<AppIcon>({ { AppIcon::grail, "grail" }, { AppIcon::ruby, "ruby" }, { AppIcon::classic, "classic" }, { AppIcon::garnet, "garnet" }, { AppIcon::capillary, "capillary" }, { AppIcon::eclipse, "eclipse" } });
 template <> inline constexpr auto kNames<Scope> = names<Scope>({
     { Scope::hex_pearl, "hex-pearl" },       { Scope::hex_ember, "hex-ember" }, { Scope::ghost_matrix, "ghost-matrix" }, { Scope::silk_braid, "silk-braid" },
     { Scope::horizon_line, "horizon-line" }, { Scope::hex_pearl, "pearl" },     { Scope::hex_pearl, "hex" },             { Scope::hex_pearl, "1" },
@@ -43,11 +43,16 @@ template <> inline constexpr auto kNames<HudMotion> = names<HudMotion>({
     { HudMotion::prism, "prism" },             { HudMotion::aperture, "aperture" },     { HudMotion::pendulum, "pendulum" },     { HudMotion::quiet, "quiet" },
     { HudMotion::glass_sonar, "caustic" },     { HudMotion::glass_sonar, "pop" },       { HudMotion::glass_melt, "melt" },       { HudMotion::glass_melt, "zip" },
     { HudMotion::glass_tuck, "tuck" },         { HudMotion::orb, "mercury" },           { HudMotion::heartbeat, "keycap" },      { HudMotion::cathode, "crt" },
-    { HudMotion::sonar, "ripple" },            { HudMotion::aperture, "iris" },
+    { HudMotion::sonar, "ripple" },            { HudMotion::aperture, "iris" },         { HudMotion::glass_sonar, "prism-caustic" }, { HudMotion::glass_sonar, "clean-pop" },
+    { HudMotion::glass_sonar, "gsonar" },      { HudMotion::glass_melt, "zip-shut" },   { HudMotion::glass_melt, "gmelt" },     { HudMotion::glass_tuck, "edge-fade" },
+    { HudMotion::glass_tuck, "gtuck" },        { HudMotion::orb, "drop" },              { HudMotion::orb, "classic" },
+    // Hex 4 also has numbers.
+    { HudMotion::glass_sonar, "0" }, { HudMotion::glass_melt, "1" }, { HudMotion::glass_tuck, "2" }, { HudMotion::orb, "3" },      { HudMotion::comet, "4" },     { HudMotion::heartbeat, "5" },
+    { HudMotion::cathode, "6" },     { HudMotion::sonar, "7" },      { HudMotion::prism, "8" },      { HudMotion::aperture, "9" }, { HudMotion::pendulum, "10" }, { HudMotion::quiet, "11" },
 });
 template <> inline constexpr auto kNames<HudAnchor> = names<HudAnchor>({ { HudAnchor::automatic, "auto" }, { HudAnchor::bottom, "bottom_center" }, { HudAnchor::top, "top_center" },
                                                                         { HudAnchor::notch, "notch" }, { HudAnchor::bottom, "bottom" }, { HudAnchor::top, "top" } });
-template <> inline constexpr auto kNames<Rim>       = names<Rim>({ { Rim::sanguine, "sanguine" }, { Rim::garnet, "garnet" }, { Rim::flare, "flare" }, { Rim::pearl, "pearl" }, { Rim::split, "split" }, { Rim::prism, "prism" } });
+template <> inline constexpr auto kNames<Rim>       = names<Rim>({ { Rim::sanguine, "sanguine" }, { Rim::garnet, "garnet" }, { Rim::flare, "flare" }, { Rim::pearl, "pearl" }, { Rim::split, "split" }, { Rim::prism, "prism" }, { Rim::grail, "grail" } });
 template <> inline constexpr auto kNames<Sound>     = names<Sound>({
     { Sound::off, "off" },       { Sound::taptic, "taptic" },     { Sound::felt, "felt" },   { Sound::drop, "drop" },     { Sound::whisper, "whisper" },
     { Sound::soft, "soft" },     { Sound::thock, "thock" },       { Sound::kalimba, "kalimba" }, { Sound::wood, "wood" }, { Sound::analog, "analog" },
@@ -62,14 +67,14 @@ template <> inline constexpr auto kNames<OtherAudio> = names<OtherAudio>({
     { OtherAudio::pause, "pause" },     { OtherAudio::nothing, "off" }, { OtherAudio::nothing, "none" }, { OtherAudio::duck, "lower" },
     { OtherAudio::muffle, "underwater" }, { OtherAudio::muffle, "lowpass" },
 });
-template <> inline constexpr auto kNames<Device>    = names<Device>({ { Device::automatic, "auto" }, { Device::metal, "metal" }, { Device::cpu, "cpu" }, { Device::metal, "gpu" } });
+template <> inline constexpr auto kNames<Device>    = names<Device>({ { Device::automatic, "auto" }, { Device::metal, "metal" }, { Device::cpu, "cpu" }, { Device::metal, "gpu" }, { Device::automatic, "" } });
 template <> inline constexpr auto kNames<Retention> = names<Retention>({
     { Retention::off, "off" },     { Retention::day, "24h" },   { Retention::week, "7d" },     { Retention::month, "30d" },   { Retention::forever, "forever" },
     { Retention::off, "none" },    { Retention::day, "day" },   { Retention::week, "week" },   { Retention::month, "month" },
 });
 template <> inline constexpr auto kNames<MeetingPolicy> = names<MeetingPolicy>({
     { MeetingPolicy::ask, "ask" }, { MeetingPolicy::always_record, "always_record" }, { MeetingPolicy::never_offer, "never_offer" },
-    { MeetingPolicy::always_record, "always" }, { MeetingPolicy::never_offer, "never" }, { MeetingPolicy::never_offer, "off" },
+    { MeetingPolicy::always_record, "always" }, { MeetingPolicy::never_offer, "never" }, { MeetingPolicy::never_offer, "off" }, { MeetingPolicy::ask, "ask_each_time" },
 });
 template <> inline constexpr auto kNames<Corner>      = names<Corner>({ { Corner::top_left, "top_left" }, { Corner::top_right, "top_right" }, { Corner::bottom_left, "bottom_left" }, { Corner::bottom_right, "bottom_right" } });
 template <> inline constexpr auto kNames<ImageFormat> = names<ImageFormat>({ { ImageFormat::png, "png" }, { ImageFormat::jpeg, "jpg" }, { ImageFormat::jpeg, "jpeg" } });
@@ -87,10 +92,16 @@ struct MeetingApp {
     bool          operator==(const MeetingApp &) const = default;
 };
 template <> inline constexpr auto kFields<MeetingApp> = std::tuple{ Field{ "key", &MeetingApp::key }, Field{ "label", &MeetingApp::label }, Field{ "policy", &MeetingApp::policy } };
+// As text: "us.zoom.xos|Zoom|ask;meet.google.com|Google Meet|always_record". An item that is not complete goes away.
+std::vector<MeetingApp> parse_meeting_apps(std::string_view text);
+
+inline constexpr int    kMaxHudGap = 400;  // Points.
+inline constexpr size_t kMaxPhrase = 120, kMaxSignature = 200;  // Bytes.
 
 struct Settings {
     // Shortcuts
     Binding                hotkey                 = Binding::dictation();
+    std::vector<Binding>   extra_dictation_hotkeys;  // They work next to `hotkey`. At most four.
     std::optional<Binding> paste_last_hotkey      = Binding::paste_last();
     CancelKey              cancel_hotkey          = {};
     bool                   caps_lock_dictation    = false;
@@ -129,9 +140,9 @@ struct Settings {
     std::vector<std::string> auto_submit_apps      = { "anomaly.opencode-rune" };  // The app presses Return after a paste.
 
     // Look
-    Skin                 theme                = Skin::standard;
+    Skin                 theme                = Skin::holy;
     Appearance           appearance           = Appearance::dark;
-    AppIcon              app_icon             = AppIcon::ruby;
+    AppIcon              app_icon             = AppIcon::grail;
     bool                 show_dock_icon       = true;
     bool                 hud_visible          = true;
     std::optional<bool>  live_preview;        // Unset: on if the model can stream.
@@ -139,7 +150,7 @@ struct Settings {
     HudMotion            hud_motion           = HudMotion::glass_sonar;
     int                  hud_height           = 28;
     HudAnchor            anchor               = HudAnchor::automatic;
-    Rim                  live_words_rim       = Rim::sanguine;
+    Rim                  live_words_rim       = Rim::grail;
     int                  live_words_max_width = 420;
     bool                 haptics              = true;
 
@@ -158,6 +169,8 @@ struct Settings {
     bool        unload_idle                 = false;
     int         unload_idle_minutes         = 15;
     bool        hide_menu_bar_icon          = false;
+    bool        labs_hud_height             = false;  // The gap below replaces its default. The thickness of the pill is `hud_height`.
+    int         labs_hud_bottom_gap         = 24;     // Points between the pill and the Dock.
     bool        spoken_formatting_enabled   = false;
     bool        filler_words_enabled        = false;
     bool        tech_words_enabled          = false;
@@ -178,11 +191,12 @@ struct Settings {
     Retention               meetings_retention             = Retention::week;
     std::vector<MeetingApp> meetings_providers;
     bool                    meetings_indicator             = true;
+    bool                    meetings_reminder              = true;  // Before an event of the calendar.
     bool                    meetings_stop_on_end           = false;
     bool                    meetings_speaker_names         = true;
     bool                    meetings_descriptive_filenames = true;
     std::string             meetings_output_folder;
-    Corner                  meeting_capsule_corner         = Corner::top_left;
+    Corner                  meeting_capsule_corner         = Corner::top_right;
 
     // Capture
     bool                   capture_enabled          = true;
@@ -219,23 +233,28 @@ namespace detail {
 template <auto... Allowed> constexpr bool one_of(const int & v) { return ((v == Allowed) || ...); }
 template <int Min, int Max> constexpr bool in_range(const int & v) { return v >= Min && v <= Max; }
 constexpr bool has_key(const std::optional<Binding> & b) { return !b || b->key; }
-constexpr bool not_empty(const std::string & s) { return !trim(s).empty(); }
 template <size_t Max> constexpr bool short_text(const std::string & s) { return s.size() <= Max; }
-constexpr bool two_words(const std::string & s) { return s.size() <= 120 && trim(s).contains(' '); }
+constexpr bool two_words(const std::string & s) { return s.size() <= kMaxPhrase && trim(s).contains(' '); }
+// A short phrase would end a dictation by accident. Each letter that is not ASCII starts with one of these bytes.
+constexpr bool stop_phrase(const std::string & s) { return two_words(s) && std::ranges::count_if(s, [](char c) { return is_alpha(c) || (c & 0xC0) == 0xC0; }) >= 6; }
 bool           script_names(const std::string & s);  // "lowercase, my-script". Without a script: "", "none", or "off".
+bool           language(const std::string & s);      // "auto", or a tag such as "en" or "zh-hans".
 constexpr bool unit(const double & v) { return v >= 0 && v <= 1; }
 constexpr bool keeps(const Retention & r) { return r != Retention::off; }
+
+inline constexpr const char * kKeys = "none, or a shortcut with a key such as custom:tap:opt+shift+V";
 }  // namespace detail
 
 #define CEX_SETTING(name, ...) Field{ #name, &Settings::name __VA_OPT__(, ) __VA_ARGS__ }
 template <> inline constexpr auto kFields<Settings> = std::tuple{
-    CEX_SETTING(hotkey),
-    CEX_SETTING(paste_last_hotkey, detail::has_key),
-    CEX_SETTING(cancel_hotkey),
+    CEX_SETTING(hotkey, nullptr, "option-auto|option|right-option|both-options|cmd-shift|fn or -tap/-auto/-2x"),
+    CEX_SETTING(extra_dictation_hotkeys, nullptr, "at most 4 shortcuts with different keys, such as custom:auto:End right-option-tap"),
+    CEX_SETTING(paste_last_hotkey, detail::has_key, detail::kKeys),
+    CEX_SETTING(cancel_hotkey, nullptr, "esc, none, or a shortcut such as custom:tap:F13"),
     CEX_SETTING(caps_lock_dictation),
     CEX_SETTING(middle_mouse_dictation),
     CEX_SETTING(model_path),
-    CEX_SETTING(model_lang, detail::not_empty),
+    CEX_SETTING(model_lang, detail::language, "auto or ISO language code"),
     CEX_SETTING(compute_device),
     CEX_SETTING(mic_uid),
     CEX_SETTING(avoid_bt_hfp),
@@ -247,8 +266,8 @@ template <> inline constexpr auto kFields<Settings> = std::tuple{
     CEX_SETTING(commands_enabled),
     CEX_SETTING(spoken_symbols_enabled),
     CEX_SETTING(stop_phrase_enabled),
-    CEX_SETTING(stop_phrase_text, detail::two_words),
-    CEX_SETTING(dictation_transform, detail::script_names),
+    CEX_SETTING(stop_phrase_text, detail::stop_phrase, "at least two words and six letters"),
+    CEX_SETTING(dictation_transform, detail::script_names, "names of scripts, such as lowercase,my-script"),
     CEX_SETTING(ax_continuation_enabled),
     CEX_SETTING(app_modes_enabled),
     CEX_SETTING(replacements),
@@ -257,7 +276,7 @@ template <> inline constexpr auto kFields<Settings> = std::tuple{
     CEX_SETTING(personal_commands),
     CEX_SETTING(dictation_modes),
     CEX_SETTING(sfx_preset),
-    CEX_SETTING(sfx_volume, detail::unit),
+    CEX_SETTING(sfx_volume, detail::unit, "a number from 0 to 1"),
     CEX_SETTING(while_dictating_media),
     CEX_SETTING(auto_submit_apps),
     CEX_SETTING(theme),
@@ -268,13 +287,13 @@ template <> inline constexpr auto kFields<Settings> = std::tuple{
     CEX_SETTING(live_preview),
     CEX_SETTING(scope),
     CEX_SETTING(hud_motion),
-    CEX_SETTING(hud_height, detail::one_of<26, 28, 30>),
+    CEX_SETTING(hud_height, detail::one_of<26, 28, 30>, "26|28|30"),
     CEX_SETTING(anchor),
     CEX_SETTING(live_words_rim),
-    CEX_SETTING(live_words_max_width, detail::one_of<320, 420, 492>),
+    CEX_SETTING(live_words_max_width, detail::one_of<320, 420, 492>, "320|420|492"),
     CEX_SETTING(haptics),
     CEX_SETTING(history_retention),
-    CEX_SETTING(typing_wpm, detail::in_range<0, 10'000>),
+    CEX_SETTING(typing_wpm, detail::in_range<0, 10'000>, "integer 0..10000"),
     CEX_SETTING(history_stats_strip),
     CEX_SETTING(keep_on_clipboard),
     CEX_SETTING(copy_only),
@@ -283,26 +302,29 @@ template <> inline constexpr auto kFields<Settings> = std::tuple{
     CEX_SETTING(cancel_any_mode),
     CEX_SETTING(keep_cancelled_words),
     CEX_SETTING(unload_idle),
-    CEX_SETTING(unload_idle_minutes, detail::one_of<5, 15, 30, 60>),
+    CEX_SETTING(unload_idle_minutes, detail::one_of<5, 15, 30, 60>, "5|15|30|60"),
     CEX_SETTING(hide_menu_bar_icon),
+    CEX_SETTING(labs_hud_height),
+    CEX_SETTING(labs_hud_bottom_gap, detail::in_range<0, kMaxHudGap>, "0..400"),
     CEX_SETTING(spoken_formatting_enabled),
     CEX_SETTING(filler_words_enabled),
     CEX_SETTING(tech_words_enabled),
     CEX_SETTING(strip_trailing_period),
     CEX_SETTING(signature_enabled),
     CEX_SETTING(signature_same_line),
-    CEX_SETTING(signature_text, detail::short_text<200>),
+    CEX_SETTING(signature_text, detail::short_text<kMaxSignature>, "at most 200 bytes"),
     CEX_SETTING(clipboard_phrase_enabled),
-    CEX_SETTING(clipboard_phrase_text, detail::two_words),
+    CEX_SETTING(clipboard_phrase_text, detail::two_words, "at least two words"),
     CEX_SETTING(meeting_exclude_dictation),
     CEX_SETTING(hide_meeting_menu_bar_timer),
     CEX_SETTING(screenshot_auto_close),
     CEX_SETTING(confirm_quick_access_delete),
     CEX_SETTING(meetings_enabled),
     CEX_SETTING(meetings_policy),
-    CEX_SETTING(meetings_retention, detail::keeps),
+    CEX_SETTING(meetings_retention, detail::keeps, "24h|7d|30d|forever"),
     CEX_SETTING(meetings_providers),
     CEX_SETTING(meetings_indicator),
+    CEX_SETTING(meetings_reminder),
     CEX_SETTING(meetings_stop_on_end),
     CEX_SETTING(meetings_speaker_names),
     CEX_SETTING(meetings_descriptive_filenames),
@@ -310,27 +332,27 @@ template <> inline constexpr auto kFields<Settings> = std::tuple{
     CEX_SETTING(meeting_capsule_corner),
     CEX_SETTING(capture_enabled),
     CEX_SETTING(capture_format),
-    CEX_SETTING(capture_jpeg_quality, detail::in_range<1, 100>),
+    CEX_SETTING(capture_jpeg_quality, detail::in_range<1, 100>, "integer 1..100"),
     CEX_SETTING(capture_scale_1x),
     CEX_SETTING(capture_copy_file),
     CEX_SETTING(capture_save_file),
     CEX_SETTING(capture_quick_access),
     CEX_SETTING(capture_stack_corner),
     CEX_SETTING(capture_freeze_screen),
-    CEX_SETTING(capture_timer_seconds, detail::in_range<0, 60>),
-    CEX_SETTING(capture_frame_rate, detail::in_range<1, 120>),
-    CEX_SETTING(capture_max_resolution, detail::in_range<0, 16'384>),
+    CEX_SETTING(capture_timer_seconds, detail::in_range<0, 60>, "integer 0..60"),
+    CEX_SETTING(capture_frame_rate, detail::in_range<1, 120>, "integer 1..120"),
+    CEX_SETTING(capture_max_resolution, detail::in_range<0, 16'384>, "integer 0..16384"),
     CEX_SETTING(capture_record_codec),
     CEX_SETTING(capture_record_mic),
     CEX_SETTING(capture_record_sys_audio),
     CEX_SETTING(capture_record_copy_file),
     CEX_SETTING(capture_record_save_file),
-    CEX_SETTING(capture_area_hotkey, detail::has_key),
-    CEX_SETTING(capture_window_hotkey, detail::has_key),
-    CEX_SETTING(capture_screen_hotkey, detail::has_key),
-    CEX_SETTING(capture_text_hotkey, detail::has_key),
-    CEX_SETTING(capture_record_hotkey, detail::has_key),
-    CEX_SETTING(capture_annotate_hotkey, detail::has_key),
+    CEX_SETTING(capture_area_hotkey, detail::has_key, detail::kKeys),
+    CEX_SETTING(capture_window_hotkey, detail::has_key, detail::kKeys),
+    CEX_SETTING(capture_screen_hotkey, detail::has_key, detail::kKeys),
+    CEX_SETTING(capture_text_hotkey, detail::has_key, detail::kKeys),
+    CEX_SETTING(capture_record_hotkey, detail::has_key, detail::kKeys),
+    CEX_SETTING(capture_annotate_hotkey, detail::has_key, detail::kKeys),
     CEX_SETTING(capture_folder),
     CEX_SETTING(local_api_enabled),
     CEX_SETTING(first_launch_done),
@@ -338,10 +360,13 @@ template <> inline constexpr auto kFields<Settings> = std::tuple{
 };
 #undef CEX_SETTING
 
-// A setting as text, for the command line and the control socket: "1", "option-auto", "a=>b;c=>d". Lists of structs are JSON.
+// A setting as text, for the command line and the control socket: "1", "option-auto", "a=>b;c=>d". Other lists of structs are
+// JSON. They also know the names `scope_style` and `onboarding_done` of Hex 4.
 std::optional<std::string> setting_text(const Settings & s, std::string_view key);
+// A new list replaces the old one, so a list with a damaged item is an error. Only an empty text or "[]" removes everything.
 Result<>                   set_setting(Settings & s, std::string_view key, std::string_view text);
 std::vector<std::string>   setting_keys();
+std::string                setting_values(std::string_view key);  // What `set_setting` accepts: "26|28|30". Empty for any text.
 
 // Keeps the settings in a JSON file that contains only the values that differ from the defaults. A damaged file gets a copy
 // with the name "settings.json.damaged". If Cex does not know how long the user wants to keep the data, it keeps the data.

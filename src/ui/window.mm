@@ -37,38 +37,41 @@ NSCursor * ns_cursor(Cursor c) {
 NSColor * ns_color(Color c) { return [NSColor colorWithSRGBRed:c.r green:c.g blue:c.b alpha:c.a]; }
 NSRect    to_view(Rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
 
-// The material of a pane with the view `inside` it.
+// The material of a pane with the view `inside` it. `set_corners` gives it its corners.
 NSView * make_glass(const Glass & g, NSView * inside) {
-    inside.wantsLayer         = YES;
-    inside.autoresizingMask   = NSViewWidthSizable | NSViewHeightSizable;
-    inside.layer.cornerRadius = g.radius;
+    inside.wantsLayer          = YES;
+    inside.autoresizingMask    = NSViewWidthSizable | NSViewHeightSizable;
     inside.layer.masksToBounds = YES;
     // Dark glass on a dark window needs an edge.
-    inside.layer.borderWidth = 0.5;
+    inside.layer.borderWidth = g.edge ? 0.5 : 0;
     inside.layer.borderColor = ns_color(g.dark ? gray(255, 0.18f) : gray(0, 0.10f)).CGColor;
     if (@available(macOS 26.0, *)) {
         NSGlassEffectView * const v = [NSGlassEffectView new];
-        v.appearance   = [NSAppearance appearanceNamed:g.dark ? NSAppearanceNameVibrantDark : NSAppearanceNameVibrantLight];
-        v.style        = g.clear ? NSGlassEffectViewStyleClear : NSGlassEffectViewStyleRegular;
-        v.tintColor    = g.tint.a > 0 ? ns_color(g.tint) : nil;
-        v.cornerRadius = g.radius;
-        v.contentView  = inside;
+        v.appearance  = [NSAppearance appearanceNamed:g.dark ? NSAppearanceNameVibrantDark : NSAppearanceNameVibrantLight];
+        v.style       = g.clear ? NSGlassEffectViewStyleClear : NSGlassEffectViewStyleRegular;
+        v.tintColor   = g.tint.a > 0 ? ns_color(g.tint) : nil;
+        v.contentView = inside;
         return v;
     }
     NSVisualEffectView * const v = [NSVisualEffectView new];
     v.appearance   = [NSAppearance appearanceNamed:g.dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     v.material     = NSVisualEffectMaterialHUDWindow;
     v.state        = NSVisualEffectStateActive;
-    const float side = g.radius * 2 + 1;
-    v.maskImage    = [NSImage imageWithSize:NSMakeSize(side, side) flipped:NO drawingHandler:^BOOL(NSRect box) {
-        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:g.radius yRadius:g.radius] fill];
-        return YES;
-    }];
-    v.maskImage.capInsets    = NSEdgeInsetsMake(g.radius, g.radius, g.radius, g.radius);
-    v.maskImage.resizingMode = NSImageResizingModeStretch;
     inside.layer.backgroundColor = ns_color(fade(g.dark ? glass::kSmoke : glass::kPaper, std::max(g.tint.a, 0.46f))).CGColor;
     [v addSubview:inside];
     return v;
+}
+// An island changes its corners in each frame while it comes, grows, and goes. A new pane for each of them would cost more, and it would blink.
+void set_corners(NSView * pane, NSView * inside, float radius) {
+    inside.layer.cornerRadius = radius;
+    if (@available(macOS 26.0, *)) return void(static_cast<NSGlassEffectView *>(pane).cornerRadius = radius);
+    NSImage * const mask = [NSImage imageWithSize:NSMakeSize(radius * 2 + 1, radius * 2 + 1) flipped:NO drawingHandler:^BOOL(NSRect box) {
+        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:radius yRadius:radius] fill];
+        return YES;
+    }];
+    mask.capInsets    = NSEdgeInsetsMake(radius, radius, radius, radius);
+    mask.resizingMode = NSImageResizingModeStretch;
+    static_cast<NSVisualEffectView *>(pane).maskImage = mask;
 }
 // A new pane grows about its center. Glass must not fade, so only the size moves.
 void grow(NSView * v, float from) {
@@ -122,24 +125,32 @@ void grow(NSView * v, float from) {
 @interface CexWindow : NSWindow
 @property BOOL takesKeys;
 @end
-@implementation CexWindow
+@implementation CexWindow {
+    __weak NSView * _pressed;  // The view that got the last press in the title bar.
+}
 - (BOOL)canBecomeKeyWindow {
     return self.takesKeys;
 }
 - (BOOL)canBecomeMainWindow {
     return YES;
 }
+// The title bar is above the content. This is the view of the content at a point there, or nil for a point below the title bar or at the window buttons.
+- (NSView *)viewInTitleBar:(NSPoint)at {
+    NSButton * const zoom   = [self standardWindowButton:NSWindowZoomButton];
+    const bool       lights = zoom && at.x < NSMaxX([zoom convertRect:zoom.bounds toView:nil]) + 6;
+    return at.y > NSMaxY(self.contentLayoutRect) && !lights ? [self.contentView hitTest:[self.contentView.superview convertPoint:at fromView:nil]] : nil;
+}
 - (void)sendEvent:(NSEvent *)e {
-    // The title bar is above the view. The view handles its area first, and moves the window if there is no control.
-    if ((e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeLeftMouseUp || e.type == NSEventTypeLeftMouseDragged || e.type == NSEventTypeRightMouseDown) && [self.contentView isKindOfClass:CexView.class]) {
-        const NSPoint p = [self.contentView convertPoint:e.locationInWindow fromView:nil];
-        const bool    title_bar = p.y >= 0 && p.y < NSHeight(self.contentView.bounds) - NSHeight(self.contentLayoutRect);
-        NSButton *    zoom = [self standardWindowButton:NSWindowZoomButton];
-        const bool    lights = zoom && p.x < NSMaxX([self.contentView convertRect:zoom.bounds fromView:zoom]) + 6;
-        if (title_bar && !lights && e.type == NSEventTypeLeftMouseDown) {
-            if (!self.isKeyWindow) [self makeKeyWindow];
-            return [self.contentView mouseDown:e];
-        }
+    // The content gets a press in the title bar first, and moves the window if it has no control there. AppKit does not know this press, so
+    // the content also gets the end of it from here.
+    const NSEventType type = e.type;
+    if (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown) {
+        NSView * const v = _pressed = [self viewInTitleBar:e.locationInWindow];
+        if (v && !self.isKeyWindow) [self makeKeyWindow];
+        if (v) return type == NSEventTypeLeftMouseDown ? [v mouseDown:e] : [v rightMouseDown:e];
+    } else if (NSView * const v = _pressed) {
+        if (type == NSEventTypeLeftMouseDragged) return [v mouseDragged:e];
+        if (type == NSEventTypeLeftMouseUp) return _pressed = nil, [v mouseUp:e];
     }
     [super sendEvent:e];
 }
@@ -738,7 +749,7 @@ struct Window::Impl final : Host {
             [content addSubview:glass positioned:NSWindowBelow relativeTo:nil];  // Below a text editor.
         }
         auto p = std::ranges::find(panes, id, &Pane::id);
-        if (p != panes.end() && p->look != std::pair(g.dark, g.radius)) [p->outside removeFromSuperview], panes.erase(p), p = panes.end();
+        if (p != panes.end() && p->dark != g.dark) [p->outside removeFromSuperview], panes.erase(p), p = panes.end();
         if (p == panes.end()) {
             CexPane * const inside = [CexPane new];
             inside->draw           = [this, id](NSRect dirty) {
@@ -748,11 +759,12 @@ struct Window::Impl final : Host {
                 CGContextTranslateCTM(context, -pane->rect.x, -pane->rect.y);
                 draw_into(context, rect(dirty).moved(pane->rect.x, pane->rect.y), id);
             };
-            p = panes.insert(panes.end(), { id, inside, make_glass(g, inside), {}, { g.dark, g.radius } });
+            p = panes.insert(panes.end(), { .id = id, .inside = inside, .outside = make_glass(g, inside), .dark = g.dark });
             p->outside.hidden = YES;
             [glass addSubview:p->outside];
         }
         if (p->rect != r) p->outside.frame = to_view(p->rect = r), p->inside.needsDisplay = YES;
+        if (std::exchange(p->radius, g.radius) != g.radius) set_corners(p->outside, p->inside, g.radius);
         if (p->outside.hidden && g.enter < 1 && !reduce_motion()) grow(p->outside, g.enter);
         return p->shown = true;
     }
@@ -761,7 +773,7 @@ struct Window::Impl final : Host {
     WindowOptions       options;
     View                view;
     Ui                  ui;
-    Theme               theme = make_theme(true, false);
+    Theme               theme = make_theme(true);
     NSWindow *          window;
     CexView *           content;
     CexWindowDelegate * delegate;
@@ -774,12 +786,12 @@ struct Window::Impl final : Host {
     Cursor              cursor = Cursor::arrow;
     std::string         tooltip;
     struct Pane {
-        Id                     id;
-        CexPane *              inside;
-        NSView *               outside;
-        Rect                   rect;
-        std::pair<bool, float> look;
-        bool                   shown = false;
+        Id        id      = 0;
+        CexPane * inside  = nil;
+        NSView *  outside = nil;
+        Rect      rect;
+        float     radius  = -1;
+        bool      dark    = true, shown = false;
     };
     CexGlass *          glass = nil;
     std::vector<Pane>   panes;

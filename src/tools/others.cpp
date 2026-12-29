@@ -25,7 +25,10 @@ std::string captures_folder() { return CaptureStore(SettingsStore(data_path("set
 
 }  // namespace
 
-CommandResult meetings(Args & args) { return run_meetings(args.rest()); }
+CommandResult meetings(Args & args) {
+    if (args.name("copy-last")) return ask_running_app(args, "meeting copy-last");  // Only the app has the clipboard.
+    return run_meetings(args.rest());
+}
 CommandResult mcp(Args & args) {
     auto words = args.rest();
     words.insert(words.begin(), "mcp");

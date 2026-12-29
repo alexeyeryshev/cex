@@ -3,7 +3,8 @@
 #include "check.hpp"
 #include "fake_hud.hpp"
 #include "hud/curves.hpp"
-#include "hud/renderer.hpp"
+#include "hud/glass_rim.hpp"
+#include "hud/island_body.hpp"
 #include "hud/waveform.hpp"
 
 #include "base/cf.hpp"
@@ -32,7 +33,7 @@ struct Rig {
     int           cancelled = 0, locked = 0, finished = 0, previews = 0;
     Subscription  a = hud.cancel.connect([this] { ++cancelled; }), b = hud.lock.connect([this] { ++locked; }), c = hud.finish.connect([this] { ++finished; });
     Subscription  d = hud.preview_changed.connect([this] { ++previews; });
-    ui::Stage     stage{ [this](ui::Ui & ui) { host->buttons(ui); }, hud::kWindow, ui::make_theme(true, false) };
+    ui::Stage     stage{ [this](ui::Ui & ui) { host->buttons(ui); }, hud::kWindow, ui::make_theme(true) };
 
     // The display shows frames only while the window shows.
     void run(float seconds) {
@@ -206,6 +207,104 @@ TEST("the light of the rim starts fast, waits, and goes to the first word") {
     }
 }
 
+TEST("a spring with a bounce goes past its target and ends exactly there") {
+    for (const float hz : { 30.f, 120.f }) {
+        hud::Glide walls{ .value = 100 }, quiet{ .value = 100 };
+        float      most = 0, most_quiet = 0;
+        int        steps = 0;
+        while (walls.step(200, hud::swing(0.34f, 0.2f), 1 / hz, 0.04f)) most = std::max(most, walls.value), ++steps;
+        while (quiet.step(200, hud::swing(0.34f), 1 / hz, 0.04f)) most_quiet = std::max(most_quiet, quiet.value);
+        CHECK(most > 200.5f && most < 203 && most_quiet < 200.1f);
+        CHECK(walls.value == 200 && walls.velocity == 0 && float(steps) / hz < 0.8f);
+    }
+}
+
+// --- The light of an island ----------------------------------------------------------------------------------------
+
+namespace {
+using enum hud::IslandLight::Color;
+struct Edge {
+    hud::IslandLight light;
+    hud::IslandLight::Aim aim;
+    float hz = 120;
+    std::optional<std::chrono::milliseconds> wait;  // After the last step.
+
+    hud::IslandGlow run(float seconds, const Fn<void(const hud::IslandGlow &)> & see = {}) {
+        for (int i = 0; i < int(std::lround(seconds * hz)); ++i) {
+            wait = light.step(aim, 1 / hz);
+            if (see) see(light.glow());
+        }
+        return light.glow();
+    }
+};
+}  // namespace
+
+TEST("the light of a new recording runs once around the island and stays at its left end") {
+    for (const float hz : { 60.f, 120.f }) {
+        Edge e{ .aim = { .color = red }, .hz = hz };
+        e.light.launch();
+        const auto start = e.run(0.05f);
+        CHECK(start.red == 1 && start.light.angle > 1.4f && start.light.dock < 0.05f && start.light.voice > 0.6f);
+        float turned = start.light.angle, last = turned;
+        e.run(1.5f, [&](const hud::IslandGlow & g) {
+            const float by = hud::wrap(g.light.angle - last, hud::kTurn);
+            CHECK(by < 1);  // It never goes back.
+            turned += by, last = g.light.angle;
+        });
+        CHECK(std::abs(turned - 2 * hud::kTurn) < 0.01f);
+        CHECK(e.light.glow().light.angle == 0 && e.light.glow().light.dock == 1);
+        CHECK(!e.wait);  // Without a voice and without a breath, it needs no frames.
+    }
+}
+TEST("the light of an island breathes, and it follows the voice") {
+    using namespace std::chrono_literals;
+    Edge  e{ .aim = { .color = red, .breath = 1 } };
+    float low = 1, high = 0;
+    e.run(3);
+    e.run(2, [&](const hud::IslandGlow & g) { low = std::min(low, g.light.voice), high = std::max(high, g.light.voice); });
+    CHECK(low > 0.07f && low < 0.12f && high > 0.18f && high < 0.23f);
+    CHECK(e.wait == 33ms);  // A breath needs fewer frames than a voice.
+    e.aim.level = 0.9f;
+    CHECK(e.run(0.04f).light.onset > 0.9f && e.wait == 0ms);
+    CHECK(e.run(0.5f).light.voice > 0.89f);
+    e.aim.level = e.aim.breath = 0;
+    CHECK(std::abs(e.run(4).light.voice - 0.15f) < 0.001f && !e.wait);
+}
+TEST("the light runs around the island while the app works") {
+    Edge e{ .aim = { .color = red } };
+    e.run(1), e.aim.runs = true, e.run(1);
+    float turned = 0, last = e.light.glow().light.angle;
+    e.run(1, [&](const hud::IslandGlow & g) { turned += hud::wrap(g.light.angle - std::exchange(last, g.light.angle), hud::kTurn); });
+    CHECK(turned > 5 && turned < 9 && e.light.glow().light.dock < 0.01f && e.light.glow().light.voice >= 0.79f);
+    e.aim.runs = false;
+    e.run(2, [&](const hud::IslandGlow & g) { CHECK(hud::wrap(g.light.angle - std::exchange(last, g.light.angle), hud::kTurn) < 0.5f); });
+    CHECK(e.light.glow().light.angle == 0 && e.light.glow().light.dock == 1 && !e.wait);
+}
+TEST("the colors of an island change slowly, and then nothing moves") {
+    const auto frames = [](Edge & e) {
+        int n = 0;
+        do e.run(1 / e.hz), ++n;
+        while (e.wait && n < 1000);
+        return n;
+    };
+    Edge e{ .aim = { .color = red } };
+    e.run(1), e.aim.color = amber;
+    CHECK(frames(e) < 120);
+    CHECK(e.light.glow() == (hud::IslandGlow{ .light = { .dock = 1 }, .amber = 1 }));
+    e.aim.color = clear;
+    CHECK(frames(e) < 120);
+    CHECK(e.light.glow() == (hud::IslandGlow{ .light = { .dock = 1 } }) && !e.wait);
+
+    e.light.sent();
+    CHECK(e.run(0.05f).green == 0 && e.run(0.22f).green > 0.99f && e.wait);
+    CHECK(e.run(0.9f).green < 0.2f && e.run(1.2f).green == 0 && !e.wait);
+
+    // With reduced motion, the light changes only its color.
+    Edge still{ .aim = { .color = red, .level = 1, .breath = 1, .runs = true, .still = true } };
+    still.run(0.2f, [](const hud::IslandGlow & g) { CHECK(g.light.angle == 0 && g.light.dock == 1 && g.light.onset == 0); });
+    CHECK(std::abs(still.run(2).light.voice - 0.22f) < 0.001f && still.light.glow().red == 1 && !still.wait);
+}
+
 // --- Buttons -------------------------------------------------------------------------------------------------------
 
 TEST("the pill opens around the pointer, and the button stays there while words come") {
@@ -303,7 +402,7 @@ TEST("the buttons open by themselves only after a lock") {
 // --- The place on the screen ---------------------------------------------------------------------------------------
 
 TEST("the place depends on the notch and on the setting") {
-    const auto at = [](HudAnchor a, const ui::Screen & s) { return hud::place(a, s); };
+    const auto at = [](HudAnchor a, const ui::Screen & s) { return hud::place(a, s, 28); };
     for (const HudAnchor a : { HudAnchor::automatic, HudAnchor::notch }) {
         const auto p = at(a, kLaptop);
         CHECK(!p.at_bottom);
@@ -313,14 +412,36 @@ TEST("the place depends on the notch and on the setting") {
     }
     const auto automatic = at(HudAnchor::automatic, kLarge);
     CHECK(automatic.at_bottom);
-    CHECK_EQ(automatic.window.y, 1440.f - 120 - 12);
+    CHECK_EQ(automatic.window.y, 1440.f - 120);
     CHECK_EQ(automatic.window.x, 1512.f + (2560 - 588) / 2);
     CHECK_EQ(automatic.pill(28).y, 82.f);
     CHECK(at(HudAnchor::notch, kLarge).window == at(HudAnchor::top, kLarge).window);
     CHECK_EQ(at(HudAnchor::top, kLarge).window.y, 25.f + 12);
-    CHECK_EQ(at(HudAnchor::bottom, kLaptop).window.y, 938.f - 120 - 12);
+    CHECK_EQ(at(HudAnchor::bottom, kLaptop).window.y, 938.f - 120);
     const ui::Screen tiny{ .frame = { 0, 0, 400, 100 }, .visible = { 0, 0, 400, 100 } };
     CHECK(at(HudAnchor::bottom, tiny).window.x == 0 && at(HudAnchor::bottom, tiny).window.y == 0);
+}
+TEST("a pill at the bottom keeps its gap to the Dock") {
+    // The top and the bottom of the pill on the screen.
+    const auto pill = [](const ui::Screen & s, float height, float gap) {
+        const auto  p      = hud::place(HudAnchor::bottom, s, height, gap);
+        const float middle = p.window.y + p.pill(height).y;
+        CHECK(p.window.y >= s.visible.y && p.window.bottom() <= std::max(s.visible.bottom(), s.visible.y + hud::kWindow.h));  // Nothing shows on the screen below.
+        return std::pair(middle - height / 2, middle + height / 2);
+    };
+    for (const ui::Screen & s : { kLaptop, kLarge, kLeft })
+        for (const float height : { 26.f, 28.f, 30.f }) {
+            for (const float gap : { 0.f, 1.f, 12.f, 24.f, 25.f, 120.f, 400.f }) CHECK_EQ(pill(s, height, gap).second, s.visible.bottom() - gap);
+            CHECK_EQ(pill(s, height, -15).second, s.visible.bottom());
+        }
+    CHECK_EQ(kLaptop.visible.bottom() - pill(kLaptop, 28, hud::kGap).second, 24.f);
+
+    // The top of a small screen, or the camera, limits the gap.
+    CHECK_EQ(pill({ .frame = { 0, 0, 1512, 338 }, .visible = { 0, 38, 1512, 300 } }, 28, 400).first, 38.f);
+    CHECK_EQ(pill({ .frame = { 0, 0, 1512, 300 }, .visible = { 0, 0, 1512, 300 }, .notch = 192, .notch_height = 32 }, 28, 400).first, 32.f);
+
+    // It has no effect at the top.
+    for (const HudAnchor a : { HudAnchor::top, HudAnchor::notch }) CHECK(hud::place(a, kLaptop, 28, 400) == hud::place(a, kLaptop, 28, 0));
 }
 
 TEST("the HUD follows the pointer to another screen after 120 ms") {
@@ -351,7 +472,7 @@ TEST("nothing exists before the first dictation, and the HUD leaves after it") {
     r.hud.show({ .phase = Phase::listening });
     CHECK(r.hud.visible());
     CHECK(r.host->placed == 1 && r.host->drawn == 1 && r.host->shown == 1);  // Before the next frame of the display.
-    CHECK(r.host->window == hud::place(HudAnchor::automatic, kLaptop).window);
+    CHECK(r.host->window == hud::place(HudAnchor::automatic, kLaptop, 28).window);
     r.say(0.2f);
     r.run(1);
     CHECK(r.host->alpha > 0.999f);
@@ -367,7 +488,7 @@ TEST("nothing exists before the first dictation, and the HUD leaves after it") {
 
     r.host->at = { 2000, 100 };
     r.hud.show({ .phase = Phase::listening });
-    CHECK(r.host->window == hud::place(HudAnchor::automatic, kLarge).window);
+    CHECK(r.host->window == hud::place(HudAnchor::automatic, kLarge, 28).window);
     CHECK_EQ(r.host->shown, 2);
 }
 
@@ -381,6 +502,13 @@ TEST("a hidden HUD shows only errors") {
     CHECK(r.hud.visible());
     CHECK(r.host->said == std::vector<std::string>{ "Microphone access required" });
     r.hud.show({});
+    r.run(1);
+    CHECK(!r.hud.visible());
+
+    // A question during the recording is as important as an error.
+    r.hud.show({ .phase = Phase::listening, .message = "Press again to discard this dictation" });
+    CHECK(r.hud.visible() && r.host->said.size() == 2);
+    r.hud.show({ .phase = Phase::listening });
     r.run(1);
     CHECK(!r.hud.visible());
 
@@ -436,15 +564,35 @@ TEST("the HUD moves at once when its place changes") {
     Rig r;
     r.hud.show({ .phase = Phase::listening });
     CHECK(r.settings.update([](Settings & s) { s.anchor = HudAnchor::bottom; }).has_value());
-    CHECK(r.host->window == hud::place(HudAnchor::bottom, kLaptop).window);
+    CHECK(r.host->window == hud::place(HudAnchor::bottom, kLaptop, 28).window);
     r.host->at = { 2000, 100 };
     r.run(0.1f);
-    CHECK(r.host->window == hud::place(HudAnchor::bottom, kLaptop).window);
+    CHECK(r.host->window == hud::place(HudAnchor::bottom, kLaptop, 28).window);
     r.run(0.1f);
-    CHECK(r.host->window == hud::place(HudAnchor::bottom, kLarge).window);
+    CHECK(r.host->window == hud::place(HudAnchor::bottom, kLarge, 28).window);
     r.host->at = { 100, 100 };
     r.host->screens_changed();
-    CHECK(r.host->window == hud::place(HudAnchor::bottom, kLaptop).window);
+    CHECK(r.host->window == hud::place(HudAnchor::bottom, kLaptop, 28).window);
+}
+TEST("the HUD moves at once when the user changes its gap to the Dock") {
+    Rig r;
+    CHECK(r.settings.update([](Settings & s) { s.anchor = HudAnchor::bottom, s.labs_hud_bottom_gap = 100; }).has_value());
+    r.hud.show({ .phase = Phase::listening });
+    r.run(1);
+    const auto gap = [&] { return kLaptop.visible.bottom() - r.host->window.y - r.host->pill.bottom(); };
+    CHECK_EQ(std::round(gap()), 24.f);  // The setting has no effect without its Lab.
+    const auto change = [&](Fn<void(Settings &)> f) {
+        const int placed = std::exchange(r.host->placed, 0);
+        CHECK(placed <= 1 && r.settings.update(std::move(f)).has_value());
+        return std::round(gap());
+    };
+    CHECK_EQ(change([](Settings & s) { s.labs_hud_height = true; }), 100.f);
+    CHECK_EQ(change([](Settings & s) { s.labs_hud_bottom_gap = 400; }), 400.f);
+    CHECK_EQ(change([](Settings & s) { s.labs_hud_bottom_gap = 10; }), 10.f);
+    CHECK_EQ(change([](Settings & s) { s.labs_hud_bottom_gap = 0; }), 0.f);  // Only the pill moves, not its window.
+    CHECK_EQ(change([](Settings & s) { s.sfx_volume = 0.3; }), 0.f);
+    CHECK_EQ(r.host->placed, 0);
+    CHECK_EQ(change([](Settings & s) { s.labs_hud_height = false; }), 24.f);
 }
 
 TEST("a pill that gets no frames does not stay") {
@@ -495,12 +643,17 @@ TEST("the glass has a name for each material") {
 
 namespace {
 struct Pixels {
-    std::vector<uint8_t> data;
+    std::vector<uint8_t> data;  // Red, green, blue, and alpha.
     int                  w = 0, h = 0;
     explicit Pixels(const ui::Image & i) : w(int(CGImageGetWidth(i.cg()))), h(int(CGImageGetHeight(i.cg()))) {
         const Cf<CFDataRef> bytes(CGDataProviderCopyData(CGImageGetDataProvider(i.cg())));
-        data.assign(CFDataGetBytePtr(bytes.get()), CFDataGetBytePtr(bytes.get()) + CFDataGetLength(bytes.get()));
+        for (int y = 0; y < h; ++y) data.append_range(std::span(CFDataGetBytePtr(bytes.get()) + size_t(y) * CGImageGetBytesPerRow(i.cg()), size_t(w) * 4));
+        if ((CGImageGetBitmapInfo(i.cg()) & kCGBitmapByteOrderMask) == kCGBitmapByteOrder32Little)
+            for (size_t k = 0; k < data.size(); k += 4) std::swap(data[k], data[k + 2]);
     }
+    [[nodiscard]] int red(Point p) const { return at(p)[0]; }
+    [[nodiscard]] int green(Point p) const { return at(p)[1]; }
+    [[nodiscard]] const uint8_t * at(Point p) const { return &data[size_t(int(p.y * 2) * w + int(p.x * 2)) * 4]; }
     // The strongest channel in an area, 0 to 255. `alpha` reads the alpha.
     [[nodiscard]] int strongest(Rect r, bool alpha = false) const {
         int out = 0;
@@ -536,7 +689,7 @@ TEST("the shaders draw each look, each rim, the buttons, and an error") {
         CHECK(on_glass.strongest(middle) > 180);
         CHECK(on_glass.strongest({ 290, 69.5f, 8, 0.5f }, true) < 60);  // The glass of macOS shows through.
     }
-    for (int rim = 0; rim <= int(Rim::prism); ++rim) {
+    for (int rim = 0; rim <= int(Rim::grail); ++rim) {
         Pill p;
         p.it.look = { .rim = Rim(rim), .words = true };
         p.now     = { .mode = hud::Mode::listening, .level = 0.8f, .text = "hello world", .recording = Kind::hands_free };
@@ -554,6 +707,146 @@ TEST("the shaders draw each look, each rim, the buttons, and an error") {
     const Pixels image = picture(p);
     CHECK(image.strongest({ 200, 34, 188, 20 }) > 200);
     CHECK_EQ(image.strongest({ 294 - 110, 34, 4, 20 }, true) > 200, false);
+
+    // A question during the recording: the pill stays as it is, with the wave or with the words.
+    for (const bool words : { false, true }) {
+        Pill asks;
+        asks.it.look = { .words = words };
+        asks.now     = { .mode = hud::Mode::listening, .level = 0.6f, .text = "hello world", .message = "Press again to discard this dictation" };
+        asks.run(0.5f);
+        const Rect message{ 200, words ? 30.f : 34.f, 188, 16 };
+        CHECK(picture(asks).strongest(message) > 150 && picture(asks).strongest(middle) > 150);
+        asks.now.message = "";
+        asks.run(0.5f);
+        CHECK_EQ(picture(asks).strongest(message, true), 0);
+    }
+}
+
+TEST("the edge of an island is clear glass, and a color comes from its left end") {
+    hud::GlassRim rim;
+    const auto    picture = [&](ui::Size size, const hud::IslandGlow & glow) {
+        return Pixels(ui::Image::draw(size, 2, [&](ui::Canvas & c) { rim.draw(c, { 0, 0, size.w, size.h }, 22, glow); }));
+    };
+    const auto is_plain = [](const Pixels & p) { return p.strongest({ 20, 0, 60, 0.5f }) > 30 && p.strongest({ 20, 1, 60, 42 }, true) == 0; };  // A thin line at the edge.
+    const ui::Size        pill{ 266, 44 }, sheet{ 400, 340 };
+    const hud::IslandGlow clear{ .light = { .dock = 1 } }, red{ .light = { .dock = 1, .voice = 0.8f }, .red = 1 };
+    CHECK(is_plain(picture(pill, red)));  // Not ready.
+    int calls = 0;
+    rim.prepare([&] { ++calls; }), rim.prepare([&] { ++calls; });
+    CHECK(run_until([&] { return rim.ready(); }, 20) && calls == 1);
+
+    const auto quiet = picture(pill, clear), loud = picture(pill, red), tall = picture(sheet, red), sent = picture(pill, { .light = { .dock = 1 }, .green = 1 });
+    CHECK(quiet.strongest({ 0, 0, 60, 6 }) > 100 && quiet.strongest({ 100, 15, 60, 14 }) < 12);  // The light is at the top left and not in the middle.
+    CHECK_EQ(quiet.strongest({ 0, 0, 1, 1 }, true), 0);                                             // Outside of the round corner.
+    CHECK(quiet.red({ 1, 22 }) - quiet.green({ 1, 22 }) < 4);
+    CHECK(loud.red({ 1, 22 }) > 150 && loud.green({ 1, 22 }) < loud.red({ 1, 22 }) / 2 && loud.red({ 1, 22 }) > 2 * loud.red({ 265, 22 }));
+    CHECK(sent.green({ 1, 22 }) > 150 && sent.red({ 1, 22 }) < sent.green({ 1, 22 }));
+    CHECK(tall.red({ 1, 22 }) > 2 * tall.green({ 1, 22 }) && tall.red({ 1, 200 }) - tall.green({ 1, 200 }) < 4);  // The lower part of a sheet stays clear.
+
+    rim.free();
+    CHECK(!rim.ready() && is_plain(picture(pill, red)));
+    rim.prepare([&] { ++calls; }), rim.free();  // The graphics card comes too late.
+    run_until([] { return false; }, 0.5);
+    CHECK(!rim.ready() && calls == 1);
+}
+
+// --- The body of an island -----------------------------------------------------------------------------------------
+
+namespace {
+// A body on a display with 120 frames each second.
+struct Body : hud::IslandBody {
+    static constexpr float kFrame = 1 / 120.f;
+    ui::Size               to{ 228, 44 };
+    float                  low_w = 1e6f, high_w = 0, low_h = 1e6f, high_h = 0;  // Since the last `run`.
+    // Returns the time until the rest, or the full time.
+    float run(float seconds) {
+        low_w = low_h = 1e6f, high_w = high_h = 0;
+        for (float t = kFrame; t <= seconds; t += kFrame) {
+            const bool moves = step(to, kFrame);
+            low_w = std::min(low_w, width.value), high_w = std::max(high_w, width.value), low_h = std::min(low_h, height.value), high_h = std::max(high_h, height.value);
+            if (!moves) return t;
+        }
+        return seconds;
+    }
+};
+}  // namespace
+
+TEST("an island comes as a small pill, and its walls spring to the content") {
+    Body b;
+    b.enter(b.to);
+    CHECK(b.width.value == 0.22f * 228 && b.height.value == 44 && b.alpha.value == 0);
+    CHECK(b.size().h < 44 && b.radius() == b.size().h / 2);
+    b.run(0.1f);
+    CHECK(b.width.value > 80 && b.width.value < 228 && b.alpha.value > 0.7f);
+    CHECK(b.fit(228) < 1 && b.fit(228) * (228 - 12) <= b.width.value - 4 + 0.01f);  // The content fits between the walls.
+    CHECK(b.run(1) < 0.8f);
+    CHECK(b.width.value == 228 && b.scale.value == 1 && b.rise.value == 0 && b.alpha.value == 1);
+    CHECK(b.high_w > 228 && b.high_w < 234);  // A small bounce.
+    CHECK_EQ(b.radius(), 22.f);
+
+    b.to = { 560, 439 };  // A list opens.
+    b.run(1);
+    CHECK(b.width.value == 560 && b.height.value == 439 && b.high_h > 440 && b.high_h < 450);
+    CHECK_EQ(b.radius(), 22.f);
+    b.to = { 228, 44 };
+    b.run(1);
+    CHECK(b.height.value == 44 && b.low_h == 44 && b.low_w < 228);  // The walls bounce, but the height does not go below a pill.
+}
+
+TEST("the walls of an island do not bounce into the content if it folds") {
+    Body b;
+    b.low = 36, b.folds = true, b.to = { 300, 193 };
+    b.enter(b.to);
+    CHECK_EQ(b.height.value, 193.f);
+    b.run(1);
+    b.to = { 110, 36 };
+    b.run(1);
+    CHECK(b.width.value == 110 && b.low_w >= 109.9f && b.height.value == 36);
+}
+
+TEST("an island goes away as a drop, and it can come back on the way") {
+    Body b;
+    b.to = { 560, 439 };
+    b.enter(b.to), b.run(1);
+    b.leave();
+    b.run(0.06f);
+    CHECK(b.alpha.value == 1 && b.height.value < 260);  // It fades later, and its height goes first.
+    b.run(0.1f);
+    CHECK(b.alpha.value < 0.5f && b.alpha.value > 0.1f && b.height.value < 65 && b.width.value > 100);
+    CHECK(b.radius() > 0.98f * b.size().h / 2 && b.fit(560) < 0.5f);  // Round, and the content is small.
+    b.run(1);
+    CHECK(b.gone() && b.width.value < 53 && b.height.value == 44 && b.scale.value == 0.90f);
+
+    b.enter(b.to), b.run(1), b.leave(), b.run(0.2f);
+    const float alpha = b.alpha.value, width = b.width.value;
+    b.come_back();
+    b.step(b.to, Body::kFrame);
+    CHECK(std::abs(b.alpha.value - alpha) < 0.1f && std::abs(b.width.value - width) < 30);  // No jump.
+    b.run(1);
+    CHECK(!b.gone() && b.alpha.value == 1 && b.width.value == 560 && b.height.value == 439 && b.round.value == 0);
+}
+
+TEST("with reduced motion an island only fades") {
+    Body b;
+    b.still = true;
+    b.enter(b.to);
+    b.step(b.to, Body::kFrame);
+    CHECK(b.size() == ui::Size{ 228, 44 } && b.rise.value == 0 && b.alpha.value < 0.2f);
+    b.run(1);
+    b.to = { 560, 439 };
+    CHECK(b.run(1) == Body::kFrame && b.size() == b.to);  // One frame.
+    b.leave(), b.run(0.1f);
+    CHECK(b.size() == b.to && b.alpha.value < 0.5f && b.alpha.value > 0);
+    b.run(1);
+    CHECK(b.gone());
+}
+
+TEST("a frame that comes late does not jump") {
+    hud::FrameTime t;
+    CHECK_EQ(t.step(100, false), 1 / 120.f);
+    CHECK(std::abs(t.step(100.016, true) - 0.016f) < 1e-4f);
+    CHECK_EQ(t.step(102, true), 0.05f);
+    CHECK_EQ(t.step(130, false), 1 / 120.f);  // After a rest.
 }
 
 namespace {

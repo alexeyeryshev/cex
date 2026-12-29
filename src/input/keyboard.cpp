@@ -40,7 +40,7 @@ std::optional<KeyCode> letter_of(std::span<const uint8_t> uchr, KeyCode code, UI
 
 Cf<CGEventSourceRef> source() {
     // A private source, so the modifiers that the user holds do not change the event.
-    return Cf<CGEventSourceRef>(AXIsProcessTrusted() ? CGEventSourceCreate(kCGEventSourceStatePrivate) : nullptr);
+    return Cf<CGEventSourceRef>(can_press_keys() ? CGEventSourceCreate(kCGEventSourceStatePrivate) : nullptr);
 }
 bool post(KeyCode code, CGEventFlags flags, std::span<const UniChar> text = {}) {
     const auto from = source();
@@ -87,6 +87,17 @@ KeyCode KeyLayout::key_for(KeyCode letter) const {
     return at == command_.end() ? letter : KeyCode(at - command_.begin());
 }
 
+bool can_press_keys() {
+    if (__builtin_available(macOS 27.3, *)) {
+        static const Cf<CFDictionaryRef> all_apps([] {
+            const void *key = kAXTrustedCheckOptionTargetBundleIdentifier, *value = kAXTrustedCheckTargetAllApplications;
+            return CFDictionaryCreate(nullptr, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        }());
+        return AXIsProcessTrustedWithOptions(all_apps.get());
+    }
+    return AXIsProcessTrusted();
+}
+
 bool press_key(KeyCode code, Mods held) {
     constexpr std::pair<Mods, CGEventFlags> kFlags[] = { { mod::cmd, kCGEventFlagMaskCommand },
                                                          { mod::opt, kCGEventFlagMaskAlternate },
@@ -97,9 +108,14 @@ bool press_key(KeyCode code, Mods held) {
     for (const auto & [mods, flag] : kFlags) flags |= held & mods ? flag : 0;
     return post(code, flags);
 }
-bool type_character(char32_t c) {
-    if (c <= 0xffff) return post(0, 0, std::array{ UniChar(c) });
-    return post(0, 0, std::array{ UniChar(0xd7c0 + (c >> 10)), UniChar(0xdc00 | (c & 0x3ff)) });
+bool type_text(std::string_view text) {
+    std::vector<UniChar> units;
+    for (size_t i = 0; i < text.size();) {
+        const char32_t c = next_char(text, i);
+        if (c > 0xffff) units.append_range(std::array{ UniChar(0xd7c0 + (c >> 10)), UniChar(0xdc00 | (c & 0x3ff)) });
+        else units.push_back(UniChar(c));
+    }
+    return post(0, 0, units);
 }
 
 }  // namespace cex

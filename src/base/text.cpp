@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
+#include <span>
+#include <unicode/uchar.h>
 
 namespace cex {
 namespace {
@@ -35,6 +37,12 @@ template <class F> std::string change(std::string_view s, F && change_in_place) 
     return text_of(m.get());
 }
 
+// A search in Hex finds the emoji that are newer than its tables (Unicode 6.1), so Cex finds them too.
+bool is_new_symbol(UTF32Char c) {
+    UVersionInfo age;
+    u_charAge(static_cast<UChar32>(c), age);
+    return age[0] > 6 || (age[0] == 6 && age[1] > 1);
+}
 std::string fold_ascii(std::string_view s) {
     std::string out;
     out.reserve(s.size() + 2);
@@ -53,6 +61,12 @@ std::string fold_ascii(std::string_view s) {
 
 }  // namespace
 
+std::string_view trim_end(std::string_view s, std::u32string_view unwanted) {
+    size_t end = 0;
+    for (size_t i = 0; i < s.size();)
+        if (!unwanted.contains(next_char(s, i))) end = i;
+    return s.substr(0, end);
+}
 std::string lower_ascii(std::string_view s) {
     std::string out(s);
     for (char & c : out) c = lower_ascii(c);
@@ -185,17 +199,14 @@ std::string fold(std::string_view s) {
     std::vector<UniChar> units(static_cast<size_t>(n)), words;
     CFStringGetCharacters(m.get(), { 0, n }, units.data());
     const CFCharacterSetRef alnum = CFCharacterSetGetPredefined(kCFCharacterSetAlphaNumeric);
-    bool                    gap   = true;
+    enum : uint8_t { gap, word, symbol } last = gap;
     for (size_t i = 0; i < units.size(); ++i) {
         const bool pair = CFStringIsSurrogateHighCharacter(units[i]) && i + 1 < units.size() && CFStringIsSurrogateLowCharacter(units[i + 1]);
         const UTF32Char c = pair ? CFStringGetLongCharacterForSurrogatePair(units[i], units[i + 1]) : units[i];
-        if (CFCharacterSetIsLongCharacterMember(alnum, c)) {
-            if (std::exchange(gap, false)) words.push_back(' ');
-            words.push_back(units[i]);
-            if (pair) words.push_back(units[i + 1]);
-        } else {
-            gap = true;
-        }
+        const auto kind = CFCharacterSetIsLongCharacterMember(alnum, c) ? word : is_new_symbol(c) ? symbol : gap;
+        if (kind != gap && kind != last) words.push_back(' ');
+        if (kind != gap) words.append_range(std::span(units).subspan(i, pair ? 2 : 1));
+        last = kind;
         i += pair;
     }
     if (words.empty()) return {};
@@ -210,5 +221,6 @@ std::optional<double> parse_double(std::string_view s) {
     const double      d   = std::strtod(copy.c_str(), &end);
     return !copy.empty() && !is_space(copy[0]) && end == copy.c_str() + copy.size() ? std::optional(d) : std::nullopt;
 }
+std::optional<double> parse_decimal(std::string_view s) { return s.find_first_not_of("-.0123456789") == s.npos ? parse_double(s) : std::nullopt; }
 
 }  // namespace cex

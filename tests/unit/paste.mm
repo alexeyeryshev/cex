@@ -67,6 +67,24 @@ TEST("paste: the user copies something before the old clipboard is back") {
     CHECK(t.settles());
     CHECK_EQ(t.clipboard.text(), "newer");
 }
+TEST("paste: the user copies something, and the next dictation starts before the old clipboard is back") {
+    for (const bool nobody_reads : { true, false }) {
+        PasteTest  t;
+        const auto mode = nobody_reads ? Paste::Clipboard::restore : Paste::Clipboard::keep;
+        t.host.reads    = !nobody_reads;
+        t.paste({ .text = "one", .clipboard = mode });
+        wait(100ms);
+        clipboard::copy("new");
+        t.paster.remember();
+        CHECK(t.settles());
+        CHECK_EQ(t.clipboard.text(), "new");
+        t.host.got.clear(), t.host.reads = true;
+        t.paste({ .text = "two" });
+        CHECK(t.settles());
+        CHECK_EQ(t.host.got, "two");
+        CHECK_EQ(t.clipboard.text(), "new");
+    }
+}
 TEST("paste: a slow app, and an app that takes nothing") {
     PasteTest t;
     t.host.delay = 900ms;
@@ -88,6 +106,31 @@ TEST("paste: a slow app, and an app that takes nothing") {
     CHECK(t.settles());
     CHECK_EQ(t.clipboard.text(), "nobody");
 }
+TEST("paste: the next text waits until the app took the last one") {
+    PasteTest t;
+    t.host.delay     = 300ms;
+    const auto begin = Clock::now();
+    t.paste({ .text = "one " });
+    t.paste({ .text = "two " });
+    CHECK(run_until([&] { return t.host.got == "one two "; }, 1.5));
+    CHECK(Clock::now() - begin > 600ms);
+    CHECK(t.settles());
+    CHECK_EQ(t.clipboard.text(), "old");
+    // An app that takes nothing does not stop the next text for long.
+    t.host.got.clear(), t.host.reads = false, t.host.delay = 1ms;
+    t.paste({ .text = "nobody" });
+    t.host.reads = true;
+    t.paste({ .text = "three" });
+    CHECK(run_until([&] { return t.host.got == "three"; }, 2.5));
+    // Nobody knows when an app takes a file.
+    CHECK(t.settles());
+    t.host.got.clear(), t.host.delay = 300ms;
+    const TempFolder dir;
+    CHECK(write_file(dir / "a.txt", "x").has_value());
+    t.paste({ .file = dir / "a.txt" });
+    t.paste({ .text = "four" });
+    CHECK(run_until([&] { return t.host.got == "<a.txt>four"; }, 1.5));
+}
 TEST("paste: keep the text on the clipboard, or only copy it") {
     PasteTest t;
     t.paste({ .text = "kept", .clipboard = Paste::Clipboard::keep });
@@ -103,7 +146,7 @@ TEST("paste: without the accessibility permission") {
     PasteTest t;
     t.host.trusted = false;
     t.paste({ .text = "text" });
-    CHECK_EQ(t.errors, "Copied (enable Accessibility)");
+    CHECK_EQ(t.errors, "Copied (allow Cex in Privacy & Security)");
     CHECK_EQ(clipboard::text(), "text");
     CHECK(!t.paster.busy() && !t.paster.undo());
 }
@@ -208,17 +251,24 @@ TEST("paste: the clipboard has something that nobody can copy") {
     t.paster.remember();
     t.paste({ .text = "short 👋" });
     CHECK(run_until([&] { return t.errors == "ok "; }, 1));
-    CHECK(t.paster.taken());
+    CHECK(t.paster.taken() && t.host.keys == 1);
     CHECK_EQ(t.host.got, "short 👋");
     CHECK(t.settles());
     CHECK_EQ(clipboard::change_count(), count);
+    // Some letters with each key press, but never a part of one.
+    t.host.got.clear(), t.host.keys = 0;
+    const std::string wide = "Grüße aus Zürich, 東京 und 👩‍💻👋🏽 überall";
+    t.paste({ .text = wide });
+    CHECK(run_until([&] { return t.host.got == wide; }, 0.5));
+    CHECK(t.host.keys > 1 && t.host.keys <= 5);
+    CHECK(t.settles());
     // The user selects another app, and the clipboard still does not change.
     t.host.got.clear();
-    t.paste({ .text = std::string(200, 'x') });
-    wait(150ms);
+    t.paste({ .text = std::string(1000, 'x') });
+    wait(100ms);
     t.host.select("com.example.other");
     CHECK(t.settles());
-    CHECK(t.host.got.size() > 1 && t.host.got.size() < 60);
+    CHECK(t.host.got.size() > 20 && t.host.got.size() < 1000);
     CHECK_EQ(clipboard::change_count(), count);
     // A long text, or more than one line: with the clipboard, and then the part of the old content that Cex has.
     for (const std::string & text : { std::string(2000, 'x'), std::string("a\nb") }) {
@@ -239,7 +289,7 @@ TEST("paste: the clipboard has something that nobody can copy") {
     t.errors.clear(), t.host.trusted = false;
     t.paste({ .text = "text" });
     CHECK(run_until([&] { return !t.errors.empty(); }, 1));
-    CHECK_EQ(t.errors, "Copied (enable Accessibility)");
+    CHECK_EQ(t.errors, "Copied (allow Cex in Privacy & Security)");
     CHECK_EQ(clipboard::text(), "text");
 }
 

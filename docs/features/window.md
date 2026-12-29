@@ -10,8 +10,8 @@ within 1 point, in the dark and in the light theme. "Compared" means a compariso
 no picture of this state. "Not run" means that the code is complete, but that nobody saw it on a screen: the tests must not
 show windows.
 
-A script compared the texts of these views with the source of Hex 4. Only the name of the app and the last line of the
-sidebar are different.
+A script compared the texts of these views with the source of Hex 4. Only the name of the app, the last line of the sidebar,
+and the names of the new look are different. The comparison with the pictures of Hex 4 is for the themes Standard and Blood.
 
 ## Main window
 
@@ -21,7 +21,8 @@ sidebar are different.
 | Pages | The window makes a page when the user opens it, and it frees all pages when it closes. A visit starts at the top of the page. The page changes without a motion, as in Hex 4. | done | Test |
 | Keys | ⌘1 to ⌘8, ⌘, for General, ⌘K, ⌘/, and ⌘W. ⌘F goes to the search of the page, or to the quick find. Escape closes the open part first, and then the window. | done | Test |
 | Size and position | At least 660 × 560 points. macOS remembers the frame for the next time. | done | Not run |
-| Theme | Standard or Blood; dark, light, or as macOS. A change shows at once. | done | Pictures; a change in an open window: not run |
+| Theme | Holy, Standard, or Blood; dark, light, or as macOS. A change shows at once. | done | Test of the contrast; pictures; a change in an open window: not run |
+| Holy | The look of the picture with the numbers, and the look of a new installation: gold on brown or on white, titles with the font Cinzel, and a gold frame with pearls around the page. A hexagon of light stands on the frame. Hex 4 does not have it. The frame needs 4 to 6 ms for a new size of the window, and 0.1 ms at the same size. | done | Test; pictures; measured |
 | Files | The user drops audio or video files on the window, and Cex transcribes them. While the pointer holds the files, the window shows "Drop audio to transcribe". | done | Test; compared; a real drag: not run |
 | Notes | A short answer of the app, such as "Copied capture to clipboard", stays at the lower edge of the page for 4 seconds. It takes no clicks, and the next note replaces it. With reduced motion, it only fades. | done | Test; the setting of macOS: not run |
 | Another window gets the keyboard | The text field loses the caret, and a recording of a shortcut stops. | done | Not run |
@@ -43,22 +44,24 @@ sidebar are different.
 
 | Feature | How it behaves (short) | State | Checked with |
 | --- | --- | --- | --- |
-| Missing permissions | A banner for the microphone, Accessibility, and Input Monitoring, with "Open Settings". The page looks for the new permission only while one is missing. | done | Test; pictures; the question of macOS: not run |
+| Missing permissions | A banner for the microphone, Accessibility, and Input Monitoring, with "Open Settings". On macOS 27.3 it names the steps to "Override System Protections". The page looks for the new permission only while one is missing. A narrow window shows a long text in two lines. | done | Test; pictures; the question of macOS: not run |
+| Hex runs too | Hex and Cex hear the same shortcut, so each text would come two times. A banner with "Quit Hex" tells this while Hex runs. | done | Test; pictures; the end of the real Hex: not run |
 | Dictation shortcut | Shows the shortcut as keys of a keyboard. A key goes down while the user holds it in any app. A click waits for a new shortcut, and the edge of the card pulses. | done | Test; pictures |
 | Way to press, side | Hold, Tap, Hold / 2×, 2× tap. For one modifier alone, also Left, Either, or Right. | done | Test; pictures |
-| Speech model | The installed models, and the others with their size and languages. A download has a bar, Cancel, and Retry. A dot shows the state of the model. | done | Test; pictures |
+| Speech model | The installed models, and the others with their size. Each row tells the languages, and "Live" if the model writes the words while the user speaks. A download has a bar, Cancel, and Retry, and a failed one tells its reason. A dot shows the state of the model. | done | Test; pictures |
+| Remove a model | A download that nobody uses has a button for the Trash. After a click, the button asks "Delete 697 MB?", and a click on it moves the file to the Trash. Each other click ends the question. The selected model, a model in memory, and a file that Cex did not download have no button. | done | Test with a fake Trash; pictures; the real Trash: not run |
 | Language | Only for a model with more than one language. | done | Test |
-| Microphone | The devices of the Mac and "System Default". Three bars show the level, but only while the microphone is open for another reason: the page never opens it. | done | Test; pictures; a real microphone: not run |
+| Microphone | The devices of the Mac and "System Default". The microphone of the Mac has the note "Off while the lid is closed", if the lid is closed. Three bars show the level, but only while the microphone is open for another reason: the page never opens it. | done | Test; pictures; a real microphone: not run |
 | Auto-submit | Return after the paste for each of six chat apps. | done | Test; pictures |
 | Sound effects | 13 styles. A click selects a style and plays it. | done | Test; the sound: not run |
-| Clean up speech | A switch, or the download of the model. "Warming…" while the model loads. | done | Test; pictures |
+| Clean up speech | A switch, or the download of the model. "Warming…" while the model loads. "Works only in English" shows if the user selected another language. | done | Test; pictures |
 | Launch at login | The switch moves at once, and the change runs on another thread. If macOS refuses it, the switch goes back and a note tells why. | done | Test with a fake login item; the real one: not run |
 | Other preferences | Dock icon, other audio (Off, Duck, Muffle, Mute, Pause), Bluetooth microphone, "Keep mic ready", recordings. | done | Test; pictures |
 | Updates | The state of the updater and its button. Without updates in this build, there is no row. | done | Test; pictures |
 | Output | Spoken commands, smart continuation, screen vocabulary, app-specific modes, and "Pause shortcuts". | done | Test; pictures |
 | More shortcuts | Paste last and cancel, each with a button that clears it or selects the default. Caps Lock and the middle mouse button. | done | Test; pictures |
 | Agent setup | Copies a text that explains the command line and the MCP server to an agent. | done | Test; the general clipboard: not run |
-| Import from Hex 3 | The row shows only if the data of Hex 3 is on this Mac. | done | Test |
+| Import from Hex | The row shows only if this Mac has data of Hex 3 or Hex 4. | done | Test |
 | Run setup again | The button calls `GeneralActions::run_setup`, which opens the guide from its start. | done | Test of the button; the guide in a window: not run |
 
 ## History page
@@ -77,20 +80,22 @@ sidebar are different.
 | Play | Space or the button plays the recording. It stops when the page closes. | done | Test with a fake player; the sound: not run |
 | Totals | Dictations, words, words each minute, and saved minutes. Labs can hide them. | done | Test; pictures |
 | Keep | Off, 24h, 7d, 30d, or Forever. "Off" keeps the old dictations and saves no new ones. | done | Test; pictures |
-| Clear | Asks in the bar at the bottom, then deletes all dictations, all recordings, and old files that Cex cannot read. | done | Test; pictures |
+| Clear | Asks in the bar at the bottom, then deletes all dictations, all recordings, and old files that Cex cannot read. After an error everything stays, and the bar tells why. | done | Test; pictures |
+| Errors | The bar tells why Cex could not save a dictation, or could not delete the old ones. An error from the time before the user opens the page waits for the page. The next action, or the next success of the same work, removes it. | done | Test; pictures |
 | Dictations without a text | After an error, the row says "Failed" and shows the words until then. "Transcribe again" makes the text from the recording. After a cancel, it says "Cancelled". | done | Test |
 | Damaged file | Cex gives it another name and starts a new history, so the next dictation is not lost. The bar at the bottom shows the name of the old file. | done | Test |
 | Transcribe a file | "File…" selects one or more files. The bar shows the progress and "Cancel". | done | Test; the file panel: not run |
 | Suggestion | The user corrected a word after a paste: "Add … to Vocabulary?" with Add and Dismiss. | done | Test; compared |
-| Empty page | The shortcut to start with, "No matches", or "Import from Hex 3". | done | Test; pictures |
+| Empty page | The shortcut to start with, "No matches", or "Import from Hex". | done | Test; pictures |
 | Changes from outside | A new dictation, or a change from the command line, shows at once. The selected dictation stays selected. | done | Test |
 
 ## Labs page
 
 | Feature | How it behaves (short) | State | Checked with |
 | --- | --- | --- | --- |
-| Switches | 22 settings in three groups. A click on the text of a row does the same as a click on its switch. | done | Test; pictures |
+| Switches | 24 settings in four groups. "Local API" is only in Cex: Hex always runs it. A click on the text of a row does the same as a click on its switch. | done | Test; pictures |
 | Idle timeout | 5, 15, 30, or 60 minutes. The row shows only while "Unload model when idle" is on. | done | Test |
+| HUD height | The gap between the pill and the Dock, from 0 to 400 points: a slider that saves each step, and buttons for one point. The row shows only while the switch is on. Without it, the gap is 24 points. | done | Test; pictures; the switch compared, the slider by the source |
 | Stop phrase | A click selects the next of four phrases. | done | Test |
 | Signature text, trigger phrase | Text fields with at most 200 and 120 bytes. The settings get only a valid text: the trigger phrase needs two words. | done | Test; pictures |
 | Reset | All settings of this page get their defaults. | done | Test |
@@ -100,13 +105,14 @@ sidebar are different.
 | Feature | How it behaves (short) | State | Checked with |
 | --- | --- | --- | --- |
 | Icon | Idle, dictation, screen recording (red), meeting, call, and error (red). A pause of the shortcuts has no icon, as in Hex 4: the menu tells it. | done | Test for the state; the icon in the menu bar: not run |
+| Glyph | The one of the app icon: the grail for "Grail", and the hexagon of Hex for the others. It changes at once with the setting. The grail is a path with its edges on whole points, so it is sharp on displays with one and with two pixels for each point. | done | Test of the pixels; pictures |
 | Time | "01:23" next to the icon during a screen recording or a meeting. A timer runs only while a time shows. | done | Test |
 | Hidden icon | The setting is in Labs. The icon still shows during a meeting or a screen recording, so that the user can stop them. | done | Test |
 | Menu | It exists only while it is open. Cex reads the state when the user opens it, and frees the items one second after it closes. | done | Test with the native menu; a real click: not run |
 | First line | The state and the model, or why nothing works: no model, a pause, or Secure Input of macOS. | done | Test; compared |
 | Dictation | Start and stop, transcribe a file, paste or copy the last text, the picker, and the five newest texts. | done | Test; compared |
 | Settings | Speech model, microphone, clean-up, sounds, pause, launch at login, and updates. | done | Test; compared |
-| Meetings | The next three events with their start. A click opens the link of the call, or the Meetings page. | done | Test |
+| Meetings | The next three events with their start. A click opens the link of the call, or the Meetings page. With the detection of calls on: "Record Meeting" or "Stop Meeting Recording", and "Copy Last Meeting Transcript". The first line tells a silent microphone. The texts are from Hex 3; Hex 4 has only the stop. | done | Test |
 | Captures | Screenshot, text, recording, annotation, and the folders. With the setting off, the menu has no captures. | done | Test; compared |
 | Newest captures | Three rows with a picture, the name, the size, and a button to copy. A screenshot also has a button to pin it to the screen. | done | Test; pictures |
 
@@ -116,6 +122,7 @@ sidebar are different.
 | --- | --- | --- | --- |
 | One function for each view | It handles the events and draws the picture. A frame comes only after an event, a change of the state, or for an animation. | done | Test |
 | Parts of a frame | An animation, a row under the pointer, and an event in a sheet draw only their area again. | done | Test for the sheet: the pixels are the same as in a complete frame |
+| Pointer | The first control under the pointer gets the click, the cursor, and the tooltip. So a button in a row comes before its row. | done | Test |
 | Text fields | The native text view of macOS edits the text, with undo, input methods, and the letters of the keyboard layout. | done | Test without a window; real typed text: not run |
 | Colors | Symbols and transparent colors blend in linear light, as in the shaders of Hex 4. | done | Pictures |
 
@@ -124,6 +131,10 @@ sidebar are different.
 - The last line of the sidebar says "Based on Hex 4". Hex 4 says "Built with OpenCode", and this is not true for Cex.
 - The History page lists all matches of a search, and Hex 4 lists at most 64. The Diff compares 1,000 words, and not 128.
 - The History page keeps the empty lines of a text.
+- If the history cannot open, Cex starts and still writes the dictations into other apps. The History page shows the error. Hex 4
+  shows a message and ends.
+- Cex moves only its own downloads to the Trash. The models in the folder of Hex have no button, because Cex only reads this
+  folder.
 - Cex measures each text. Hex 4 guesses some widths, so some buttons and columns are a few points wider or narrower.
 - The menu shows the keys ⌥⇧V only while this is the shortcut for "Paste last". Hex 4 always shows them.
 - The menu cuts the title of a long event, so that the time of its start stays visible.

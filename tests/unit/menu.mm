@@ -1,3 +1,4 @@
+#include "base/apple.h"
 #include "base/files.hpp"
 #include "base/paths.hpp"
 #include "check.hpp"
@@ -51,7 +52,8 @@ struct Menu {
     MenuActions              actions = {
         .open             = [this](Tab t) { did("open", name_of(t)); },
         .toggle_dictation = does("dictation"), .transcribe_file = does("transcribe"), .paste_last = does("paste"), .open_picker = does("picker"), .toggle_pause = does("pause"),
-        .press_update     = does("update"), .quit = does("quit"), .stop_meeting = does("stop meeting"), .stop_movie = does("stop movie"),
+        .press_update     = does("update"), .quit = does("quit"), .record_meeting = does("record meeting"), .stop_meeting = does("stop meeting"),
+        .copy_meeting     = does("copy meeting"), .stop_movie = does("stop movie"),
         .capture_area     = does("area"), .capture_window = does("window"), .capture_screen = does("screen"), .copy_text = does("text"), .record_screen = does("record"), .annotate = does("annotate"),
         .select_model     = with("model"), .open_capture = with("show"), .copy_capture = with("copy file"), .pin_capture = with("pin"), .restore_capture = with("restore"),
         .open_folder      = [this](bool movies) { did("folder", movies ? "movies" : "pictures"); },
@@ -98,11 +100,12 @@ TEST("the status line") {
     CHECK_EQ(line([](auto & s) { s.model = Model::failed; }), "Model unavailable");
     CHECK_EQ(line([](auto & s) { s.models[0].selected = false; }), "No speech model selected");
     CHECK_EQ(line([](auto & s) { s.models.clear(); }), "No speech model installed");
-    CHECK_EQ(line([](auto & s) { s.secure_input = true, s.model = Model::loading; }), "Secure Input active · Hotkeys paused by macOS");
+    CHECK_EQ(line([](auto & s) { s.secure_input = true, s.model = Model::loading; }), "Secure Input active · Escape and F keys paused");
     CHECK_EQ(line([](auto & s) { s.paused = s.secure_input = true; }), "Shortcuts paused · Parakeet 0.6B");
     CHECK_EQ(line([](auto & s) { s.paused = true, s.model = Model::failed; }), "Shortcuts paused · No speech model");
     CHECK_EQ(line([](auto & s) { s.paused = true, s.models.clear(); }), "Shortcuts paused · No speech model");
     CHECK_EQ(line([](auto & s) { s.paused = true, s.activity.meeting = 3'723s; }), "Recording meeting · 1:02:03");
+    CHECK_EQ(line([](auto & s) { s.activity.meeting = 754s, s.activity.warning = "Microphone is silent"; }), "Recording meeting · 12:34 · Microphone is silent");
 }
 
 TEST("the icon shows what the app does") {
@@ -127,9 +130,35 @@ TEST("the icon shows what the app does") {
     CHECK(look({ .call = true }, same) == StatusLook(call));
     CHECK(look({ .busy_meeting = true, .call = true }, same) == StatusLook(idle));
 
+    CHECK(look({}, [](Settings & s) { s.app_icon = AppIcon::garnet; }) == StatusLook({ .grail = false }));
+
     // The user can hide the icon. But a recording must have a place where the user can stop it.
     CHECK(!look({}, hide).visible && !look({ .dictation = Dictation::listening }, hide).visible && !look({ .call = true }, hide).visible);
     CHECK(look({ .busy_meeting = true }, hide).visible && look({ .movie = 0s }, hide).visible);
+}
+
+TEST("the grail is sharp on each display") {
+    using enum StatusLook::Icon;
+    const std::string folder = environment("CEX_PICTURES");
+    for (const auto icon : { idle, recording, movie })
+        for (const bool grail : { true, false }) {
+            NSImage * const image = status_image({ .icon = icon, .grail = grail });
+            CHECK([image isTemplate] && image.size.width == 18 && image.size.height == 18);
+            CHECK_EQ(image.representations.count, grail ? 2u : 1u);
+            for (NSBitmapImageRep * rep in image.representations) {
+                const int  scale = int(rep.pixelsWide) / 18;
+                const auto ink   = [&](float x, float y) { return [rep colorAtX:NSInteger(x * scale) y:NSInteger(y * scale)].alphaComponent; };
+                if (!folder.empty()) [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:ns(std::format("{}/menubar-{}-{}@{}x.png", folder, grail ? "grail" : "hexagon", int(icon), scale)) atomically:YES];
+                if (!grail) continue;
+                // The rim and the foot fill their pixels, and the pixels next to them are empty.
+                CHECK(ink(3, 8) == 1 && ink(14, 8) == 1 && ink(2, 8) == 0 && ink(15, 8) == 0 && ink(4, 7) == 0);
+                CHECK(ink(5, 16) == 1 && ink(8, 16) == 1 && ink(4, 16) == 0 && ink(8, 17) == 0);
+                for (const float x : { 4.f, 7.f, 10.f, 13.f }) CHECK(ink(x + .25f, 9.25f) < .1 && ink(x + 1, 9.25f) > .9);  // The jewels.
+                CHECK(ink(8.5f, 3.5f) == 0 && ink(6, 3.5f) > .9 && ink(11.5f, 3.5f) > .9);                              // The hexagon is empty.
+                // The dot of a recording, and the gap around it.
+                CHECK(icon == recording ? ink(14, 14) == 1 && ink(12, 16.5f) < .15 : ink(14, 14) == 0 && ink(12, 16.5f) == 1);
+            }
+        }
 }
 
 TEST("the items of the menu") {
@@ -196,6 +225,7 @@ Stop Screen Recording [stop.circle.fill]
 ---
 (Recording meeting · 00:05)
 Stop Meeting Recording [stop.circle]
+Copy Last Meeting Transcript [text.bubble]
 Stop Dictation [waveform]
 Transcribe Audio File… [waveform.circle]
 Annotate Screen… [pencil.tip.crop.circle]
@@ -254,15 +284,33 @@ Quit Cex)");
     CHECK_EQ(find(items, "Recent Transcripts")->children[0].title, std::string(52, 'a') + "…");
 }
 
+TEST("the items for meetings") {
+    Menu       m;
+    const auto items = [&](Activity a) {
+        m.state.activity = a;
+        std::vector<std::string> out;
+        for (const MenuItem & i : m.items())
+            if (i.title.contains("Meeting") && i.symbol != "mic") out.push_back(i.title);
+        return join(out, ", ");
+    };
+    CHECK_EQ(items({}), "");
+    CHECK_EQ(items({ .meeting = 5s, .busy_meeting = true }), "Stop Meeting Recording, Copy Last Meeting Transcript");  // The user recorded without the detection of calls.
+    (void) m.settings.update([](Settings & s) { s.meetings_enabled = true; });
+    CHECK_EQ(items({}), "Record Meeting, Copy Last Meeting Transcript");
+    CHECK_EQ(items({ .meeting = 5s, .busy_meeting = true }), "Stop Meeting Recording, Copy Last Meeting Transcript");
+    CHECK_EQ(items({ .busy_meeting = true }), "Copy Last Meeting Transcript");  // While the last one becomes text, no other one can start.
+}
+
 TEST("each item does its work") {
     Menu m;
+    (void) m.settings.update([](Settings & s) { s.meetings_enabled = true; });
     m.state.activity        = { .movie = 1s, .meeting = 1s };
     m.state.captures        = { capture("/p/a.png", "1 KB") };
     m.state.events          = { { "Standup", "now", "https://meet.example/a" }, { "Lunch", "in 5m", "" } };
     m.state.update          = "Check for Updates…";
     m.state.can_update      = true;
     const std::pair<std::string_view, std::string_view> all[] = {
-        { "Stop Screen Recording", "stop movie" }, { "Stop Meeting Recording", "stop meeting" }, { "Start Dictation (Hold / 2x ⌥ to dictate)", "dictation" },
+        { "Stop Screen Recording", "stop movie" }, { "Stop Meeting Recording", "stop meeting" }, { "Copy Last Meeting Transcript", "copy meeting" }, { "Start Dictation (Hold / 2x ⌥ to dictate)", "dictation" },
         { "Transcribe Audio File…", "transcribe" }, { "Annotate Screen…", "annotate" }, { "Paste Last Transcript", "paste" }, { "Paste Last Picker…", "picker" }, { "Copy Last Transcript", "copy Hello world." },
         { "First line with newline", "copy First\tline\nwith newline" }, { "Cohere 2.0", "model /m/c.gguf" }, { "Pause Shortcuts", "pause" }, { "Standup · now", "url https://meet.example/a" },
         { "Lunch · in 5m", "open meetings" }, { "Meetings…", "open meetings" }, { "History", "open history" }, { "Vocabulary", "open vocabulary" }, { "Take Screenshot", "area" },
@@ -271,8 +319,8 @@ TEST("each item does its work") {
         { "Appearance", "open appearance" }, { "Settings…", "open general" }, { "Launch at Login", "login on" }, { "Check for Updates…", "update" }, { "Quit Cex", "quit" },
     };
     for (const auto & [title, did] : all) CHECK_EQ(m.press(title), did);
-    m.state.activity.movie.reset();
-    CHECK_EQ(m.press("Record Screen"), "record");
+    m.state.activity = {};
+    CHECK(m.press("Record Screen") == "record" && m.press("Record Meeting") == "record meeting");
 
     // These items change a setting.
     m.press("Smart Cleanup"), m.press("Sound Effects"), m.press("Studio Display Mic");
@@ -297,7 +345,7 @@ TEST("the row of a capture") {
                 if (const auto action = view(ui)) action();
             };
         };
-        Stage picture(row("2026-12-28 at 14.03.22.png"), { 272, 40 }, make_theme(dark, false)), movie(row("2026-12-28 at 14.10.01.mp4"), { 272, 40 }, make_theme(dark, false));
+        Stage picture(row("2026-12-28 at 14.03.22.png"), { 272, 40 }, make_theme(dark)), movie(row("2026-12-28 at 14.10.01.mp4"), { 272, 40 }, make_theme(dark));
         CHECK(picture.find("2026-12-28 at 14.03.22.png, 248 KB · PNG") && picture.find("Copy") && picture.find("Pin to screen"));
         CHECK(movie.find("2026-12-28 at 14.10.01.mp4, 1.5 MB · MP4") && movie.find("Copy") && !movie.find("Pin to screen"));
 
@@ -323,7 +371,7 @@ TEST("the row of a capture") {
 
 TEST("the menu exists while it is open") {
     Menu m;
-    (void) m.settings.update([](Settings & s) { s.hide_menu_bar_icon = true; });  // So macOS does not show an icon.
+    (void) m.settings.update([](Settings & s) { s.hide_menu_bar_icon = s.meetings_enabled = true; });  // So macOS does not show an icon.
     Activity   now;
     int        asked = 0;
     m.state.captures = { capture("/p/a.png", "1 KB"), capture("/p/b.mp4", "2 MB"), capture("/p/c.png", "3 KB"), capture("/p/d.png", "4 KB") };
@@ -339,6 +387,17 @@ TEST("the menu exists while it is open") {
     reinterpret_cast<void (*)(id, SEL, id)>(objc_msgSend)(pause.target, pause.action, pause);
     CHECK(run_until([&] { return m.done.back() == "pause"; }));
 
+    // An open menu shows the time, but an item does not change into another one with another action.
+    now = { .meeting = 5s, .busy_meeting = true };
+    item.refresh();
+    CHECK([menu itemWithTitle:@"Record Meeting"] && ![menu itemWithTitle:@"Stop Meeting Recording"]);
+    open();
+    CHECK(![menu itemWithTitle:@"Record Meeting"] && [menu itemWithTitle:@"Stop Meeting Recording"] && [menu.itemArray[0].title isEqual:@"Recording meeting · 00:05"]);
+    now.meeting = 6s;
+    item.refresh();
+    CHECK([menu.itemArray[0].title isEqual:@"Recording meeting · 00:06"]);
+    now = {};
+
     // The items go away, but the pictures stay for the next time.
     [menu.delegate menuDidClose:menu];
     CHECK(menu.numberOfItems > 0);
@@ -347,7 +406,7 @@ TEST("the menu exists while it is open") {
     m.state.captures[1].modified_ms = 2;
     open();
     CHECK_EQ(join(m.done, ", "), "picture /p/b.mp4");
-    CHECK(asked == 2);
+    CHECK(asked == 3);
     [menu.delegate menuDidClose:menu];
 }
 

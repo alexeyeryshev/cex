@@ -725,7 +725,7 @@ struct Desk {
                    .quicktime   = [this](const std::string & file) { asked.push_back("quicktime " + file); },
                    .copy        = [this](const std::string & file) { return asked.push_back("copy " + file), true; } },
                  false),
-          stage([this](ui::Ui & ui) { editor.draw(ui); }, kSize, ui::make_theme(true, false), 1) {
+          stage([this](ui::Ui & ui) { editor.draw(ui); }, kSize, ui::make_theme(true), 1) {
         make_movie(path, { 640, 400 });
         CHECK(save_layers(path, { .size = { 320, 200 }, .clicks = true, .events = { { LayerEvent::Kind::click, 0.2, { 80, 50 }, {} } } }));
         CHECK(editor.open(path) && run_until([&] { return player.time == 0; }));
@@ -937,7 +937,7 @@ TEST("the controls of a recording") {
     int                       changes = 0, stops = 0, discards = 0;
     hud.elapsed = [&] { return elapsed; };
     const auto a = hud.changed.connect([&] { ++changes; }), b = hud.stop.connect([&] { ++stops; }), c = hud.discard.connect([&] { ++discards; });
-    ui::Stage stage([&](ui::Ui & ui) { hud.draw(ui); }, RecordingHud::kWindow, ui::make_theme(true, false));
+    ui::Stage stage([&](ui::Ui & ui) { hud.draw(ui); }, RecordingHud::kWindow, ui::make_theme(true));
     CHECK(!stage.find("Stop Recording"));
     hud.show(RecordingHud::Show::live);
     stage.advance(0.01);
@@ -992,7 +992,7 @@ TEST("the shape and the place of the camera") {
 
 TEST("a voice moves the bars") {
     const auto height = [](ui::VoiceMeter & meter) {
-        ui::Stage  stage([&](ui::Ui & ui) { meter.draw(ui.canvas(), ui.bounds(), { .still = true }); }, { 32, 22 }, ui::make_theme(true, false), 1);
+        ui::Stage  stage([&](ui::Ui & ui) { meter.draw(ui.canvas(), ui.bounds(), { .still = true }); }, { 32, 22 }, ui::make_theme(true), 1);
         const auto pixels = stage.pixels();
         return std::ranges::count_if(pixels, [](uint32_t p) { return p >> 24 > 128; });
     };
@@ -1024,7 +1024,7 @@ TEST("the question before a recording") {
     const auto screen   = ui::screens().front();
     const auto open     = [&] {
         setup.open(screen.id);
-        return std::make_unique<ui::Stage>([&](ui::Ui & ui) { setup.draw(ui); }, ui::Size{ 1400, 900 }, ui::make_theme(true, false), 1);
+        return std::make_unique<ui::Stage>([&](ui::Ui & ui) { setup.draw(ui); }, ui::Size{ 1400, 900 }, ui::make_theme(true), 1);
     };
     const auto drag = [](ui::Stage & stage, ui::Point from, ui::Point to) {
         stage.send({ .kind = Kind::down, .at = from });
@@ -1096,7 +1096,7 @@ TEST("a recording from the start to the file") {
     const auto a = session.saved.connect([&](const RecordedMovie & m) { saved.push_back(m); }), b = session.failed.connect([&](const std::string & why) { error = why; });
     const RecordingControls & controls = session.prepare();
     using enum RecordingSession::State;
-    ui::Stage  hud([&](ui::Ui & ui) { session.hud().draw(ui); }, RecordingHud::kWindow, ui::make_theme(true, false), 1);
+    ui::Stage  hud([&](ui::Ui & ui) { session.hud().draw(ui); }, RecordingHud::kWindow, ui::make_theme(true), 1);
     const auto reaches = [&](RecordingSession::State state) { return run_until([&] { return session.state() == state; }) && (hud.advance(0.01), true); };
 
     CHECK(!session.stop() && !session.pause() && !session.resume() && !session.cancel());

@@ -8,7 +8,8 @@
 //     auto m = co_await meetings.edit([=](const MeetingLibrary & l) { return l.rename(id, title); });
 //
 // One meeting runs at a time: a recording, or a file that becomes a transcript. A dictation goes first on the speech model:
-// call `dictation` when one starts and when it ends.
+// call `dictation` when one starts and when it ends. Call `recover` once after the start of the app. Then the meetings that a
+// crash cut off get their transcripts, but only while nothing else runs.
 #pragma once
 #include "../audio/microphone.hpp"
 #include "../base/async.hpp"
@@ -49,12 +50,16 @@ class Meetings : NoCopy {
     [[nodiscard]] bool                         recording() const { return current_ && current_->status == MeetingStatus::recording; }
     [[nodiscard]] bool                         paused() const { return paused_; }
     [[nodiscard]] bool                         muted() const { return muted_; }
+    // A track gave a real sound since the start of the recording. Digital silence is none: a microphone in a quiet room has some noise.
+    [[nodiscard]] bool                         heard(MeetingTrack t) const { return inputs_[std::to_underlying(t)].heard; }
 
     // A dictation is active from the first key to the paste. During `listening`, the microphone belongs to it, and a
     // setting keeps these words out of the meeting.
     void dictation(bool active, bool listening);
     // Who is in the call and who speaks now. See voices.hpp.
     void look(const CallLook & look);
+    // Finishes the meetings that a crash or the end of the app cut off, the oldest first. The user sees only the list change.
+    void recover();
 
     // --- The library ---
 
@@ -77,7 +82,7 @@ class Meetings : NoCopy {
     void                          end_search() { index_.reset(); }
 
     Signal<>                changed;  // The running meeting, its lines, or the list.
-    Signal<float>           level;    // The loudness of a recording, from 0 to 1, for each block of sound.
+    Signal<float, float>    level;    // The loudness of the user and of the others, from 0 to 1, for each block of a recording.
     Signal<const Meeting &> saved;    // A transcript is ready.
 
   private:
@@ -90,6 +95,7 @@ class Meetings : NoCopy {
         Clock::duration       wait{};         // The longest time between two blocks since then,
         int64_t               wait_at = 0;    // and its position.
         float                 level   = 0;
+        bool                  heard   = false;
     };
     Input &                of(MeetingTrack t) { return inputs_[std::to_underlying(t)]; }
     [[nodiscard]] bool     silenced(MeetingTrack t) const;
@@ -100,12 +106,15 @@ class Meetings : NoCopy {
     std::string            begin(MeetingRecording recording);  // Returns the id.
     void                   wake();
     Task<>                 work();
+    Task<>                 find_unfinished();
     void                   halt();
     Task<>                 read_list();
 
     SettingsStore &                     settings_;
     MeetingHost                         host_;
     std::shared_ptr<MeetingRecording>   recording_;  // Only functions on the queue use what it points to.
+    std::shared_ptr<MeetingRecording>   old_;        // A meeting that a crash cut off. It waits while another one runs.
+    std::vector<Meeting>                unfinished_; // The next ones, the oldest last.
     std::optional<Meeting>              current_;
     std::vector<MeetingLine>            lines_;
     std::array<Input, 2>                inputs_;

@@ -154,6 +154,9 @@ float MeetingsPane::document(Ui & ui, Rect area, Rect view) {
     if (title_) rename(ui, { area.x, y, area.w, size::control_h }), y += 44;
     else text(m.shown_title(), { .size = 22, .weight = Weight::semibold }, t.text, 28, 18);
     if (const auto problem = trim(m.error.empty() ? m.warning : m.error); !problem.empty() && !m.in_progress) text(problem, { .size = size::control }, t.danger, 18, 16);
+    // The microphone can be quiet for some seconds in each call. Only a call without the words of the user needs an answer.
+    if (!m.in_progress && loaded_ && m.microphone.warning == "digital_silence" && !transcript_.has(MeetingTrack::microphone))
+        text("Your microphone was silent for part of this call. Another app may have been using it with voice processing, so your side may be missing.", { .size = size::control }, t.warning, 18, 16);
     if (const auto summary = m.notes ? trim(m.notes->summary) : std::string_view(); !summary.empty()) {
         text("Summary", kHeading, t.text2, 16, 6);
         text(summary, { .size = 14 }, t.text, 20.5f, 20);

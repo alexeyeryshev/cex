@@ -67,14 +67,17 @@ Task<> App::transcribe_again(int64_t id, std::function<void(Result<uint32_t> ms)
 void App::connect_shortcuts() {
     const auto configure = [this] {
         const Settings & s = *settings_;
-        shortcuts_.configure({ s.hotkey, s.cancel_hotkey, s.cancel_any_mode, s.caps_lock_dictation, s.middle_mouse_dictation });
+        std::vector      dictation{ s.hotkey };
+        dictation.append_range(s.extra_dictation_hotkeys);
+        shortcuts_.configure({ std::move(dictation), s.cancel_hotkey, s.cancel_any_mode, s.caps_lock_dictation, s.middle_mouse_dictation });
     };
     when(settings_.changed, [configure](const Settings &) { configure(); });
+    dictation_.only_modifiers = [this] { return shortcuts_.dictation_keys().only_modifiers(); };
     shortcuts_.pointer_on_hud = [this] { return hud_.has_pointer(); };
     shortcuts_.option_in_use  = [this] { return captures_.phase() == Captures::Phase::picking; };
 
     links_.push_back(shortcuts_.add({ .keys   = [this] { return settings_->paste_last_hotkey; },
-                                      .tapped = [this] { picker_.is_open() ? picker_.close() : picker_.paste_latest(); },
+                                      .tapped = [this] { picker_.is_open() ? picker_.close() : void(picker_.paste_latest()); },
                                       .held   = [this] { picker_.toggle(); } }));
 
     const auto capture = [this](std::optional<Binding> Settings::* keys, CaptureMode mode) {

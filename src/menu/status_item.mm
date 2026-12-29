@@ -1,5 +1,6 @@
 #include "../base/apple.h"
 #include "../base/paths.hpp"
+#include "../ui/glyph.hpp"
 #include "menu.hpp"
 
 #import <AppKit/AppKit.h>
@@ -22,7 +23,34 @@ using Icon = StatusLook::Icon;
 
 namespace {
 
-NSImage * load_icon(Icon icon) {
+constexpr float kIcon = 18;
+
+// The grail in black. The dot of a recording has a gap around it.
+NSImage * grail(bool recording) {
+    NSImage * const icon = [NSImage new];
+    for (const float scale : { 1.f, 2.f }) {
+        const ui::Image pixels = ui::Image::draw({ kIcon, kIcon }, scale, [&](ui::Canvas & c) {
+            c.fill(ui::grail_glyph(), ui::kBlack);
+            if (!recording) return;
+            constexpr ui::Rect kDot{ 12, 12, 5, 5 };
+            CGContextSetBlendMode(c.cg(), kCGBlendModeClear);
+            c.fill(kDot.moved(-1, -1).unite(kDot.moved(1, 1)), ui::kBlack, 3.5f);
+            CGContextSetBlendMode(c.cg(), kCGBlendModeNormal);
+            c.fill(kDot, ui::kBlack, 2.5f);
+        });
+        NSBitmapImageRep * const rep = [[NSBitmapImageRep alloc] initWithCGImage:pixels.cg()];
+        rep.size = NSMakeSize(kIcon, kIcon);
+        [icon addRepresentation:rep];
+    }
+    return icon;
+}
+NSColor * tint(Icon icon) {
+    return icon == Icon::movie || icon == Icon::error ? NSColor.systemRedColor : icon == Icon::call ? NSColor.controlAccentColor : nil;
+}
+
+}  // namespace
+
+NSImage * status_image(const StatusLook & look) {
     struct Entry {
         const char * file, * symbol, * label;  // Without the file, the symbol.
     };
@@ -31,19 +59,14 @@ NSImage * load_icon(Icon icon) {
                                         { "icons/menubar-idle@2x.png", "waveform", "Cex is recording" },
                                         { nullptr, "phone.fill", "Call detected" },
                                         { nullptr, "exclamationmark.triangle", "Cex error" } };
-    const auto & [file, symbol, label] = kIcons[std::to_underlying(icon)];
-    NSImage * image = file ? [[NSImage alloc] initWithContentsOfFile:ns(resource_path(file))] : nil;
-    if (image) image.size = NSMakeSize(18, 18);
+    const auto & [file, symbol, label] = kIcons[std::to_underlying(look.icon)];
+    NSImage * image = !file ? nil : look.grail ? grail(look.icon == Icon::recording) : [[NSImage alloc] initWithContentsOfFile:ns(resource_path(file))];
+    if (image) image.size = NSMakeSize(kIcon, kIcon);
     else image = [NSImage imageWithSystemSymbolName:@(symbol) accessibilityDescription:nil];
     [image setTemplate:YES];
     image.accessibilityDescription = @(label);
     return image;
 }
-NSColor * tint(Icon icon) {
-    return icon == Icon::movie || icon == Icon::error ? NSColor.systemRedColor : icon == Icon::call ? NSColor.controlAccentColor : nil;
-}
-
-}  // namespace
 
 struct StatusItem::Impl {
     Impl(SettingsStore & s, Source f, MenuActions a) : settings(s), source(std::move(f)), actions(std::move(a)), on_settings(s.changed.connect([this](const Settings &) { refresh(); })) {
@@ -65,8 +88,8 @@ struct StatusItem::Impl {
         const StatusLook look = status_look(*settings, now);
         show(look.visible);
         if (item && look != shown) {
-            NSImage * __strong & icon    = icons[std::to_underlying(look.icon)];  // They stay, because each dictation needs two of them.
-            item.button.image            = icon = icon ?: load_icon(look.icon);
+            NSImage * __strong & icon    = icons[look.grail][std::to_underlying(look.icon)];  // They stay, because each dictation needs two of them.
+            item.button.image            = icon = icon ?: status_image(look);
             item.button.contentTintColor = tint(look.icon);
             item.button.title            = ns(look.title);
             shown                        = look;
@@ -114,8 +137,10 @@ struct StatusItem::Impl {
             [menu addItem:i];
         }
     }
-    // The times are in the first four items. If there are other items now, the user sees them the next time.
+    // The times are in the first four items. If there are other items now, the user sees them the next time: an item keeps its action.
     void show_time(const Activity & now) {
+        const auto kind = [](const Activity & a) { return std::tuple(a.movie.has_value(), a.meeting.has_value(), a.busy_meeting); };
+        if (kind(state.activity) != kind(now)) return;
         state.activity   = now;
         const auto items = menu_items(settings, state, actions);
         if (static_cast<NSInteger>(items.size()) != menu.numberOfItems) return;
@@ -143,7 +168,7 @@ struct StatusItem::Impl {
     NSStatusItem *                  item = nil;  // Nil while the icon is hidden.
     NSMenu *                        menu;
     CexStatusMenu *                 delegate;
-    std::array<NSImage *, 5>        icons{};
+    std::array<NSImage *, 5>        icons[2]{};
     std::optional<StatusLook>       shown;
     bool                            is_open = false;
     MenuState                       state;     // Of the open menu.

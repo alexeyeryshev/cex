@@ -9,9 +9,9 @@
 // The sound can also come from files: `recording->read(MeetingTrack::system, std::move(file))`. Then `next` reads a minute
 // when it needs more sound, and the recording ends with the last file.
 //
-// The files on disk are correct after each call, so a crash loses only the sound that did not arrive here. The memory does
-// not grow with the sound: a part that waits for the speech model is a position in the file. One thread at a time can use
-// a recording.
+// The files on disk are correct after each call, so a crash loses only the sound that did not arrive here. `resume` makes
+// the transcript of such a meeting later. The memory does not grow with the sound: a part that waits for the speech model is
+// a position in the file. One thread at a time can use a recording.
 #pragma once
 #include "../asr/engine.hpp"
 #include "chunker.hpp"
@@ -35,6 +35,9 @@ class MeetingRecording {
   public:
     // Makes a folder in `root`, and locks it until the destructor.
     static Result<MeetingRecording> create(const std::string & root, Meeting meeting);
+    // Opens a meeting that a crash or the end of the app cut off. `next` reads its files from the start, and the recording
+    // ends with them. If the app crashes two times here, the meeting gets an error and stays as it is.
+    static Result<MeetingRecording> resume(Meeting meeting);
 
     // The next sound of a track, 16 kHz mono. The position in the file is the time in the meeting.
     void add(MeetingTrack track, std::span<const float> pcm);
@@ -69,6 +72,7 @@ class MeetingRecording {
     struct Track {
         std::optional<TrackWriter> file;    // From the first sound.
         std::optional<AudioReader> source;
+        int64_t                    unread = 0;               // The samples at the end of an old file that nobody heard.
         MeetingChunker             chunker;
         std::string                last_text;                // For the overlap with the next part.
         int64_t                    zeros           = 0;      // The microphone of a closed Mac gives only zeros.
@@ -81,11 +85,14 @@ class MeetingRecording {
         bool                 failed = false;  // One time already.
     };
     MeetingRecording(Meeting meeting, Fd lock) : meeting_(std::move(meeting)), lock_(std::move(lock)) {}
+    static Result<Fd> lock(const std::string & folder);
     Track & of(MeetingTrack t) { return tracks_[std::to_underlying(t)]; }
+    void    hear(MeetingTrack track, std::span<const float> pcm);
     bool    change_file(MeetingTrack track, const Fn<Result<>(TrackWriter &)> & change);
     void    queue(MeetingTrack track, std::vector<MeetingChunker::Part> parts);
     bool    read_files();
     void    skip_part(const std::string & reason);
+    void    settle();
     void    save() { (void) save_manifest(meeting_); }  // Without space on the disk, the recording continues as long as it can.
 
     Meeting                  meeting_;
@@ -95,6 +102,7 @@ class MeetingRecording {
     std::vector<MeetingLine> lines_;
     MeetingLevels            levels_;
     MeetingVoices            voices_;
+    bool                     resumed_ = false;
     size_t                   skipped_ = 0;
     std::string              reason_;  // Why parts were skipped, or why there is no sound.
 };

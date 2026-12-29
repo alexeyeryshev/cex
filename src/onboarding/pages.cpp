@@ -2,6 +2,7 @@
 #include "guide.hpp"
 
 #include "../base/text.hpp"
+#include "../ui/glyph.hpp"
 
 namespace cex::guide {
 namespace {
@@ -181,7 +182,10 @@ void Guide::permissions(Pen & p, const Show & s) {
     if (access) {
         const bool given = flow_.world.accessibility == Access::granted, asked = flow_.accessibility_asked(), stale = flow_.accessibility_stale();
         rows.push_back({ .permission = Permission::accessibility,
-                         .text = given || !asked ? "Notices the shortcut and pastes your words" : stale ? "An older Cex entry can keep this off" : "Switch on Cex in System Settings",
+                         .text = given || !asked ? "Notices the shortcut and pastes your words"
+                                 : stale         ? "An older Cex entry can keep this off"
+                                 : flow_.world.control.plus ? "Click +, choose Cex, then Override System Protections"
+                                                            : "Switch on Cex in System Settings",
                          .button = given ? "" : !asked ? "Allow" : stale ? "Still grey? Fix it" : "Open", .fix = asked && stale, .loud = !asked && rows.empty() });
     }
     const auto look = [](const Row & r) { return ButtonLook{ r.loud ? Kind::contrast : Kind::neutral }; };
@@ -210,7 +214,7 @@ void Guide::permissions(Pen & p, const Show & s) {
         const float middle = y + r.h / 2, text = middle - (22 + static_cast<float>(r.lines.size()) * type::small.line) / 2;
         if (y > list.y) separator(p, list, y);
         p.icon(r.permission == Permission::microphone ? Icon::microphone : Icon::cursor, { list.x + 16, middle - 8 }, 16, c.icon);
-        p.say({ list.x + 44, text }, r.permission == Permission::microphone ? "Microphone" : "Accessibility", type::strong, c.text);
+        p.say({ list.x + 44, text }, r.permission == Permission::microphone ? "Microphone" : flow_.world.control.name, type::strong, c.text);
         for (float line = text + 22; const std::string_view words : r.lines) p.say({ list.x + 44, line }, words, type::small, c.muted), line += type::small.line;
         if (r.button.empty()) {
             const float x     = list.right() - 22 - width(kAllowed, type::strong);
@@ -245,7 +249,7 @@ void Guide::ready(Pen & p, const Show & s) {
     }
     {
         const auto group = p.pose(s.rise(1));
-        p.say({ s.middle(), copy - .5f }, "Cex is ready", c.title, c.text, Align::center);
+        p.title({ s.middle(), copy - .5f }, "Cex is ready", Align::center);
         p.keys_line({ s.middle(), copy + 56 }, verb(), labels(), "anywhere, then talk.");
     }
     const float home_w = 58.5f + width(kHome, type::small);
@@ -254,7 +258,8 @@ void Guide::ready(Pen & p, const Show & s) {
         const auto group = p.pose(s.rise(2));
         p.lift(home, 15, Lift::raised, c.page);
         p.box(home, 15, c.raised, c.line);
-        p.meter({ home.x + 12, home.y + 8 }, 14, 1);
+        if (flow_.world.grail) p.fill(ui::grail_glyph({ home.x + 10, home.y + 6 }), c.text);
+        else p.meter({ home.x + 12, home.y + 8 }, 14, 1);
         p.fill({ home.x + 36, home.y + 9, .5f, 12 }, c.line_on(c.raised, .063f));
         p.say({ home.x + 46.5f, home.y + 9 }, kHome, type::small, c.muted);
     }

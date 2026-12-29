@@ -4,6 +4,7 @@
 #include "system/clipboard.hpp"
 
 #include <ranges>
+#include <sys/stat.h>
 
 namespace cex {
 using namespace ui;
@@ -131,6 +132,8 @@ TEST("the list, the search, and the selection") {
     CHECK(t.rows() == std::vector<std::string>({ std::string(kMetal) }));
     t.w.stage.type("nothing like this");
     CHECK(t.rows().empty());
+    t.w.stage.pointer(t.w.stage.find("Clear")->rect.center());  // Its tooltip shows, although the field is there too.
+    CHECK_EQ(t.w.stage.ui().hovered(), t.w.stage.find("Clear")->id);
     CHECK(t.w.stage.press("Clear") && t.rows().size() == 4 && !t.w.stage.ui().editing());
 
     // Escape clears the query, leaves the field, and closes the window.
@@ -187,6 +190,27 @@ TEST("delete and clear dictations") {
     CHECK(t.rows() == std::vector<std::string>({ "New." }) && t.store->unreadable().size() == 1);
     CHECK(t.w.stage.press("Delete") && t.rows().empty() && t.store->unreadable().size() == 1);
     CHECK(t.w.stage.press("Clear…") && t.w.stage.press("Clear") && t.store->unreadable().empty() && !t.w.stage.find("Clear…"));
+}
+
+TEST("a transcript that Cex could not save") {
+    HistoryTest t;
+    const auto  note = [&] {
+        t.w.refresh();
+        return std::ranges::any_of(t.w.stage.ui().nodes(), [](const AxNode & n) { return n.role == "text" && n.label.starts_with("Could not save transcript to history: "); });
+    };
+    const auto lose = [&] { return !t.store->add({ .created_ms = now_ms(), .text = "Lost." }).has_value(); };
+    const auto open = [&](Tab tab) { t.w.view.open(t.w.stage.ui(), tab); };
+    CHECK(!note() && ::chmod(t.store->path().c_str(), 0400) == 0 && lose() && note());
+    t.w.stage.key(key::down);  // The next action removes the note.
+    CHECK(!note() && t.rows().size() == 3);
+
+    // The page shows an error from the time before it opened, but not twice.
+    open(Tab::general);
+    CHECK(lose() && !note());
+    open(Tab::history);
+    CHECK(note());
+    open(Tab::general), open(Tab::history);
+    CHECK(!note());
 }
 
 TEST("dictations without a text") {
@@ -263,15 +287,15 @@ TEST("a correction becomes a rule of the vocabulary") {
     CHECK(t.w.stage.press("Dismiss") && !t.correction && t.w.settings->replacements.size() == 2);
 }
 
-TEST("an empty history offers the import from Hex 3") {
+TEST("an empty history offers the import from Hex") {
     HistoryTest t({}, {});
-    CHECK(!t.w.stage.find("Import from Hex 3"));
+    CHECK(!t.w.stage.find("Import from Hex"));
     t.can_import = true;
     t.w.refresh();
-    CHECK(t.w.stage.press("Import from Hex 3") && t.import);
+    CHECK(t.w.stage.press("Import from Hex") && t.import);
     CHECK(t.store->add(dictations()[0]).has_value());
     t.import("Imported 1 transcript from Hex.");
-    CHECK(t.rows().size() == 1 && !t.w.stage.find("Import from Hex 3"));
+    CHECK(t.rows().size() == 1 && !t.w.stage.find("Import from Hex"));
 }
 
 TEST("the quick find opens a dictation") {
@@ -324,6 +348,7 @@ TEST("pictures of the History page") {
     demo("history-confirm", press("Clear…"));
     demo("history-field", [](HistoryTest & t) { t.w.stage.key(key::f, mod::left_cmd), t.w.stage.type("metal"); });
     demo("history-empty", [](HistoryTest &) {}, {}, {});
+    demo("history-error", [](HistoryTest & t) { CHECK(::chmod(t.store->path().c_str(), 0400) == 0 && !t.store->add({ .text = "Lost." })); });
     demo("history-import", [](HistoryTest & t) { t.can_import = true; }, {}, {});
     demo("history-narrow", [](HistoryTest &) {}, { .size = { 700, 660 } }, recorded());
     demo("history-suggestion", [](HistoryTest & t) {

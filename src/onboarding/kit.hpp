@@ -1,6 +1,6 @@
 // The drawing kit of the first-run guide: its colors, its type, and a pen that draws text, boxes with light and shadow, keys, and buttons.
 //
-//     Pen p(ui, pictures, look(ui.theme().dark), ui::reduce_motion());
+//     Pen p(ui, pictures, look(ui.theme().dark, ui.theme().skin), ui::reduce_motion());
 //     auto group = p.pose({ .scale = 0.98f, .alpha = 0.5f }, { 490, 380 });  // Until the end of the scope.
 //     p.say({ 20, 60 }, "Cex is ready", p.c.title, p.c.text);
 //     if (p.button({ 20, 100 }, "Continue", { Kind::contrast })) flow.next();
@@ -54,15 +54,17 @@ struct Look {
     Color base, page, layer1, layer2, layer3, layer4, contrast, raised, line;
     Color text, muted, faint, strong, icon;
     Color accent, focus, ember, ember_top, ember_high, ember_low;
+    Color on_accent = ui::kWhite, on_contrast = ui::kWhite;  // Text and symbols there.
     Color ok, ok_back, ok_line, warning, warning_back, danger, danger_back, danger_line, bubble, bubble_line;
     Type  title, name;
+    bool  holy = false;  // The titles are gold, and so is the light of a key.
 
     [[nodiscard]] Hue   hue(Tint t) const;
     [[nodiscard]] Color line_on(Color back, float alpha) const { return mix(back, dark ? ui::kWhite : ui::kBlack, alpha); }  // Hairlines, and the light under the pointer.
     // The glow of a hot word, from embers at 0 to nearly white at 1.
     [[nodiscard]] Color glow(float heat) const;
 };
-const Look & look(bool dark);
+const Look & look(bool dark, Skin skin = Skin::standard);
 
 // Where a thrown thing is after `t` seconds. The air slows it, and it falls.
 inline Point thrown(Point from, Point speed, float t, float drag, float gravity) {
@@ -123,6 +125,7 @@ class Pen : NoCopy {
     // Text starts at the top of its line, and ends with "…" if it needs more than `room`. `say` also tells VoiceOver.
     void text(Point at, std::string_view s, const Type & t, Color ink, Align align = Align::left, float room = 2000);
     void say(Point at, std::string_view s, const Type & t, Color ink, Align align = Align::left, ui::Here here = {});
+    void title(Point at, std::string_view s, Align align = Align::left, ui::Here here = {});
     void icon(Icon icon, Point at, float size, Color ink);
     void image(Rect r, const ui::Image & image, float radius) { ui.canvas().image(r, image, radius, ui::Fit::fill, now_.cover * now_.tone); }
     // The same rectangle with its edges on whole pixels, so that surfaces beside each other have no seam.
@@ -167,6 +170,7 @@ class Pen : NoCopy {
         Color on;
     };
     [[nodiscard]] Color toned(Color ink) const;
+    void                tell(Point at, std::string_view s, const Type & t, Align align, ui::Here here);  // VoiceOver.
 
     Pictures & pictures_;
     State      now_;

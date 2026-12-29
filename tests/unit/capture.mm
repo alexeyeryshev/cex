@@ -21,7 +21,7 @@ using shot::Drawing, shot::Lettering, shot::Mark, shot::Mask, shot::Painter, sho
 namespace {
 
 constexpr uint32_t kRed = 0xff2020, kCyan = 0x10e0ff;
-const Theme        kDark = make_theme(true, false);
+const Theme        kDark = make_theme(true);
 
 // Two colors in squares, so that each change of a pixel shows.
 Image checker(int w, int h, uint32_t a = 0x2b303a, uint32_t b = 0x3b4252, int cell = 16) {
@@ -359,6 +359,26 @@ TEST("a movement of the pointer draws only small parts of the screen again") {
     t.stage.pointer({ 320, 500 });
     CHECK(covers && area < 1200 * 800 / 10);
 }
+TEST("the veil is the same on all that the user did not select") {
+    for (const Point from : { Point{ 200, 250 }, { 200.3f, 250.6f } })
+        for (const Point to : { Point{ 900, 700 }, { 900.4f, 700.7f } }) {
+            PickerTest t;
+            t.stage.pointer(from);
+            t.stage.send({ .kind = Event::Kind::down, .at = from, .clicks = 1 });
+            t.stage.pointer(to);
+            const auto all  = t.stage.pixels();
+            const Rect hole = selected_area(from, to, { 1200, 800 }, false), label = t.view.screens[0].parts[2];
+            int        wrong = 0, dark = 0;
+            for (int y = 130; y < 800; ++y)  // Below the toolbar.
+                for (int x = 0; x < 1200; ++x) {
+                    const Point p{ float(x) + 0.5f, float(y) + 0.5f };
+                    if (label.contains(p) || (hole.inset(-6).contains(p) && !hole.inset(1).contains(p))) continue;  // The outline.
+                    const uint32_t c = all[size_t(y) * 1200 + size_t(x)];
+                    dark += c == 0x57000000, wrong += c != (hole.contains(p) ? 0u : 0x57000000u);
+                }
+            CHECK(wrong == 0 && dark > 300'000);
+        }
+}
 
 // --- Pictures ---------------------------------------------------------------------------------------------------
 
@@ -678,6 +698,16 @@ TEST("a mask hides the marks below it, also after they changed") {
     CHECK(black(50, 40) != green(50, 40) && (green(50, 40) >> 8 & 0xff) > (green(50, 40) >> 16));
     s.marks.erase(s.marks.begin());
     CHECK_EQ(Pixels(painter.flatten(s))(50, 40), 0xffffffu);
+}
+TEST("a mask does not show a text while the user edits this text") {
+    Painter painter(checker(120, 80, 0xffffff, 0xffffff), 1);
+    State   s;
+    s.marks = { mark(Tool::text, { { 24, 20 } }, { .color = 0x171717, .size = 30 }, "OK"), mark(Tool::redact, { { 10, 10 }, { 110, 70 } }, { .mask = Mask::pixelate }) };
+    const auto drawn = [&](int hidden) { return Bitmap::draw(120, 80, [&](Canvas & c) { painter.draw(c, s, { 0, 0, 120, 80 }, { 0, 0, 120, 80 }, nullptr, hidden); }).pixels; };
+    const auto white = [](const std::vector<uint32_t> & pixels) { return std::ranges::all_of(pixels, [](uint32_t p) { return p == 0xffffffff; }); };
+    const auto before = drawn(-1);
+    CHECK(!white(before) && white(drawn(0)));
+    CHECK(drawn(-1) == before);  // The user pressed Esc.
 }
 TEST("the window shows the same picture as the file") {
     Painter painter(checker(300, 200, 0xe8ecf2, 0xb8c4d8, 25), 1);

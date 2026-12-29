@@ -35,13 +35,6 @@ Reply stop(Meetings & meetings, std::string_view id) {
     return meetings.stop().transform([&](const std::string & stopped) { return std::format("ok stopped id={} state={}", stopped, name_of(MeetingStatus::transcribing)); });
 }
 
-Reply read(const MeetingLibrary & library, std::string_view verb, std::string_view words, bool json, bool names) {
-    if (verb == "list") return meeting_list(library, json, 50);
-    if (verb == "search") return words.empty() ? fail("missing search query") : Reply(search_meetings(library, { .text = words }, json));
-    if (verb != "show") return fail("usage: meeting [status|start [TITLE]|stop [ID]|list|show [ID]|search QUERY] [--json]");
-    return library.find(words).transform([&](const Meeting & m) { return json ? meeting_json(m, library.lines(m)) : meeting_document(m, library.lines(m), names); });
-}
-
 }  // namespace
 
 Task<Reply> meeting_reply(Meetings & meetings, const SettingsStore & settings, std::string request) {
@@ -53,11 +46,10 @@ Task<Reply> meeting_reply(Meetings & meetings, const SettingsStore & settings, s
 
     const bool json = verb == "--json" || words == "--json" || words.ends_with(" --json");
     if (verb.empty() || verb == "--json" || verb == "status") co_return status(meetings.current(), settings->meetings_enabled, json);
-    if (json) words = trim(words.substr(0, words.size() - 6));
     const auto library = meetings.library();
     const bool names   = settings->meetings_speaker_names;
     co_await background();
-    auto reply = read(library, verb, words, json, names);
+    auto reply = read_meetings(library, request, names);
     co_await main_thread();
     co_return reply;
 }

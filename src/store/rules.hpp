@@ -36,7 +36,7 @@ struct Mode {
     std::vector<std::string> apps, hosts;
     Style                    style = Style::polished;
     bool                     cjk_spacing = true, clean = true, send = false;
-    std::string              model, language;  // Empty: the model and the language of the app.
+    std::string              model, language;  // Empty: those of the app. No dictation uses this model yet, as in Hex 4.
     std::vector<Replacement> replacements;
     std::string              transform;  // The name of a script in the `transforms` folder.
     bool                     operator==(const Mode &) const = default;

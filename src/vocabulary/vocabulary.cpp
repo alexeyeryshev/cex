@@ -74,6 +74,9 @@ std::optional<Problem> check(const Settings & settings, List list, size_t row, c
         const bool fresh = row >= rows.size();
         if (used && !terms) return Problem{ "That phrase is already in use. Edit the existing row or use another phrase." };
         if (used && !fresh) return Problem{ "That term already exists." };
+        // A rule that has the phrase of a term already, for example from the command line, can keep it.
+        if (list == List::replacements && (fresh || key_of(list, text_of(rows[row]).left) != key) && has_phrase(settings.vocabulary, e.left))
+            return Problem{ "That phrase is already managed in Terms. Edit it there or use another phrase." };
         if (!used && fresh && terms && rows.size() >= kMaxTerms) return Problem{ texts(list).failed };
         return {};  // A new term that is in the list adds its sounds there.
     });
@@ -95,7 +98,7 @@ Result<std::string> import_terms(SettingsStore & settings, const std::string & p
     if (!terms) return std::unexpected(terms.error());
     if (terms->empty()) return fail("No vocabulary terms found in file.");
     const size_t before = settings->vocabulary.size();
-    if (!settings.update([&](Settings & s) { merge_terms(s.vocabulary, *terms); })) return fail("{}", texts(List::terms).failed);
+    if (!settings.update([&](Settings & s) { merge_terms(s.vocabulary, *terms), remove_doubles(s.replacements, s.vocabulary); })) return fail("{}", texts(List::terms).failed);
     const size_t total = settings->vocabulary.size();
     return std::format("Processed {} term(s) ({} new, {} total)", terms->size(), total - before, total);
 }
@@ -107,7 +110,8 @@ Result<std::string> export_terms(const Settings & settings, const std::string & 
 
 // --- The page ---------------------------------------------------------------------------------------------------
 
-VocabularyPane::VocabularyPane(SettingsStore & settings, VocabularyServices services) : settings_(settings), services_(std::move(services)) {
+VocabularyPane::VocabularyPane(SettingsStore & settings, VocabularyServices services)
+    : settings_(settings), services_(std::move(services)), on_settings_(settings.changed.connect([this](const Settings &) { term_rules_.reset(); })) {
     if (!services_.save) services_.save = choose_save_path;
     if (!services_.open)
         services_.open = [](const FilePanel & panel) {
@@ -152,7 +156,7 @@ void VocabularyPane::draw(Ui & ui, Rect page) {
     const float  gap = size::section_gap + 24;
     const Rect   top{ bar.area.x, bar.area.bottom() + gap - 32, bar.area.w, size::control_h };
     const size_t n = count();
-    ui.canvas().text({ top.x + size::row_pad, top.y + 7.5f, top.w / 2, 20 }, texts(list_).heading, { .weight = Weight::semibold }, t.text2);
+    ui.title({ top.x + size::row_pad, top.y + 7.5f, top.w / 2, 20 }, texts(list_).heading, { .size = size::body, .quiet = true });
     if (list_ == List::terms) toolbar(ui, top);
     else if (n) ui.canvas().text({ top.x, top.y + 7.5f, top.w - size::row_pad, 20 }, std::format("{} {}{}", n, texts(list_).unit, n == 1 ? "" : "s"), { .size = size::micro, .digits = true }, t.text3, Align::right);
 
@@ -162,18 +166,15 @@ void VocabularyPane::draw(Ui & ui, Rect page) {
 }
 
 void VocabularyPane::header(Ui & ui, Rect page) {
-    const Rect  bar    = page_header(ui, page, "Vocabulary");
+    const Rect  bar    = page_header(ui, page, "");
+    const float left   = page_column(page).x;
     const bool  narrow = ui.size().w < 680;
     const auto  label  = narrow ? "Import" : "Import Hex";
     const Rect  import = bar.at_right({ Ui::button_width(label), size::control_h });
     const float w      = Ui::segments_width(kLists);
-    const Rect  tabs{ std::min(page_column(page).x + 104, import.x - (narrow ? 4 : 8) - w), import.y, w, import.h };
-    if (const auto tab = ui.segments(tabs, kLists, std::to_underlying(list_)); tab && leave_row(ui)) {
-        list_ = static_cast<List>(*tab);
-        ++visit_;  // The list starts at its top.
-        note_.clear(), tap_ = true;
-        draft().focus(ui, 0);
-    }
+    const Rect  tabs{ std::min(left + ui.title_width("Vocabulary"), import.x - (narrow ? 4 : 8) - w), import.y, w, import.h };
+    ui.title({ left, bar.y, tabs.x - left - 10, bar.h + 1 }, "Vocabulary");
+    if (const auto tab = ui.segments(tabs, kLists, std::to_underlying(list_))) open_list(ui, static_cast<List>(*tab));
     if (list_ == List::replacements && services_.import_hex && ui.button(import, label, { .enabled = !importing_ }) && leave_row(ui)) start(import_hex());
 }
 void VocabularyPane::toolbar(Ui & ui, Rect area) {
@@ -187,7 +188,10 @@ void VocabularyPane::toolbar(Ui & ui, Rect area) {
 
 float VocabularyPane::entries(Ui & ui, Rect area, Rect view, const AddBar & bar) {
     const size_t n = count();
-    if (!n) return empty_list(ui, area, texts(list_).empty, texts(list_).example);
+    if (!n) {
+        area.h = empty_list(ui, area, texts(list_).empty, texts(list_).example);
+        return area.h + terms_note(ui, area);
+    }
     area.h = size::row * static_cast<float>(n);
     ui.card(area);
     std::optional<size_t> deleted;  // The other rows need the list as it is.
@@ -196,7 +200,21 @@ float VocabularyPane::entries(Ui & ui, Rect area, Rect view, const AddBar & bar)
         if ((r.touches(view) || (edit_ && edit_->row == i)) && row(ui, r, i, bar)) deleted = i;
     }
     if (deleted && leave_row(ui)) change([&](auto & rows) { rows.erase(rows.begin() + static_cast<ptrdiff_t>(*deleted)); });
-    return area.h;
+    return area.h + terms_note(ui, area);
+}
+// The terms bring rules too, but only the list of the terms shows them. A click opens it. Returns the height.
+float VocabularyPane::terms_note(Ui & ui, Rect card) {
+    if (list_ != List::replacements) return 0;
+    if (!term_rules_) term_rules_ = count_term_rules(settings_->vocabulary, settings_->replacements);
+    if (!*term_rules_) return 0;
+    const Rect  r{ card.x + size::row_pad, card.bottom() + 8, card.w - 2 * size::row_pad, 20 };
+    const auto  text  = std::format("{} {} from Terms", *term_rules_, count() ? "more" : *term_rules_ == 1 ? "rule" : "rules");
+    const Touch touch = ui.touch(r, { .label = "View Terms", .value = text });
+    const Color color = touch.hover ? ui.theme().accent_ink : ui.theme().text3;
+    ui.canvas().text(r, text, { .size = size::caption }, color);
+    ui.canvas().text(r, "View Terms", { .size = size::caption, .weight = Weight::medium }, color, Align::right);
+    if (touch.clicked) open_list(ui, List::terms);
+    return r.bottom() - card.bottom();
 }
 bool VocabularyPane::row(Ui & ui, Rect r, size_t i, const AddBar & bar) {
     const auto    s = ui.scope(i);
@@ -237,6 +255,13 @@ bool VocabularyPane::row(Ui & ui, Rect r, size_t i, const AddBar & bar) {
 
 // --- Changes ----------------------------------------------------------------------------------------------------
 
+void VocabularyPane::open_list(Ui & ui, List list) {
+    if (!leave_row(ui)) return;
+    list_ = list;
+    ++visit_;  // The list starts at its top.
+    note_.clear(), tap_ = true;
+    draft().focus(ui, 0);
+}
 void VocabularyPane::open_row(Ui & ui, size_t row, int field) {
     if (!leave_row(ui)) return;
     Entry e = entry(row);
@@ -266,7 +291,10 @@ void VocabularyPane::finish(Ui & ui) {
     note_.clear();
 }
 bool VocabularyPane::change(const auto & f) {
-    tap_ = settings_.update([&](Settings & s) { with_list(s, list_, f); }).has_value();
+    tap_ = settings_.update([&](Settings & s) {
+        with_list(s, list_, f);
+        if (list_ == List::terms) remove_doubles(s.replacements, s.vocabulary);
+    }).has_value();
     note_ = tap_ ? "" : texts(list_).failed;
     return tap_;
 }

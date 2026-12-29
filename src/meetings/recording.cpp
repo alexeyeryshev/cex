@@ -14,6 +14,7 @@ namespace {
 
 constexpr size_t  kFileStep       = 60 * kSampleRate;
 constexpr int64_t kDigitalSilence = 5 * kSampleRate;
+constexpr size_t  kTries          = 2;  // To finish an old meeting.
 
 constexpr int64_t to_ms(int64_t samples) { return samples * 1000 / kSampleRate; }
 
@@ -53,10 +54,53 @@ Result<MeetingRecording> MeetingRecording::create(const std::string & root, Meet
     m.in_progress = true;
     if (file_exists(m.folder)) return fail("Meeting already exists");
     if (!make_folders(m.folder)) return fail("Could not create the meeting folder");
-    Fd lock(::open((m.folder + "/.writer").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600));
-    if (!lock || ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0) return fail("Could not lock the meeting folder");
+    auto locked = lock(m.folder);
+    if (!locked) return std::unexpected(locked.error());
     if (const auto ok = save_manifest(m); !ok) return std::unexpected(ok.error());
-    return MeetingRecording(std::move(m), std::move(lock));
+    return MeetingRecording(std::move(m), std::move(*locked));
+}
+// The library tests this lock with a short lock of its own. So if the folder is not free, it can be free a moment later.
+Result<Fd> MeetingRecording::lock(const std::string & folder) {
+    Fd file(::open((folder + "/.writer").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600));
+    for (int i = 0; file && i < 20; ++i, ::usleep(1000))
+        if (::flock(file.fd, LOCK_EX | LOCK_NB) == 0) return file;
+    return fail("Could not lock the meeting folder");
+}
+
+Result<MeetingRecording> MeetingRecording::resume(Meeting m) {
+    auto locked = lock(m.folder);
+    if (!locked) return std::unexpected(locked.error());
+    MeetingRecording r(std::move(m), std::move(*locked));
+    r.resumed_ = true;
+
+    // Each try leaves a mark until its orderly end.
+    const std::string tries = r.meeting_.folder + "/.recovery", before = read_file(tries, 16).value_or("");
+    if (before.size() >= kTries) {
+        r.meeting_.status = MeetingStatus::interrupted;
+        r.meeting_.error  = "recovery did not finish";
+        r.save(), r.settle();
+        return fail("{}", r.meeting_.error);
+    }
+    if (const auto ok = write_file(tries, before + '.'); !ok) return std::unexpected(ok.error());
+
+    r.meeting_.status      = MeetingStatus::transcribing;
+    r.meeting_.in_progress = true;
+    r.meeting_.ended_at_ms.reset();
+    bool sound = false;
+    for (const auto t : kMeetingTracks) {
+        auto file = TrackWriter::open(r.meeting_.folder + '/' + file_name(r.meeting_.track(t).file));
+        if (!file || !file->samples()) continue;
+        r.of(t).unread = file->samples();
+        r.of(t).file.emplace(std::move(*file));
+        sound = true;
+    }
+    r.save();
+    if (!sound) r.end(now_ms());
+    return r;
+}
+// The next start of the app can try again.
+void MeetingRecording::settle() {
+    if (resumed_) remove_file(meeting_.folder + "/.recovery");
 }
 
 void MeetingRecording::warn(std::string problem) {
@@ -82,7 +126,9 @@ void MeetingRecording::queue(MeetingTrack t, std::vector<MeetingChunker::Part> p
 }
 
 void MeetingRecording::add(MeetingTrack t, std::span<const float> pcm) {
-    if (pcm.empty() || !change_file(t, [&](TrackWriter & file) { return file.add(pcm); })) return;
+    if (!pcm.empty() && change_file(t, [&](TrackWriter & file) { return file.add(pcm); })) hear(t, pcm);
+}
+void MeetingRecording::hear(MeetingTrack t, std::span<const float> pcm) {
     auto & track = of(t);
     for (const float v : pcm) {
         track.zeros = v == 0 ? track.zeros + 1 : 0;
@@ -112,29 +158,41 @@ void MeetingRecording::read(MeetingTrack t, AudioReader file) {
 
 // False: there is no more sound to read.
 bool MeetingRecording::read_files() {
-    bool reading = false;
+    const auto has_sound = [](const Track & t) { return t.source || t.unread; };
+    bool       reading   = false;
     for (const auto t : kMeetingTracks) {
         auto & track = of(t);
-        if (!track.source) continue;
-        reading        = true;
+        if (!has_sound(track)) continue;
+        reading = true;
+        if (track.unread) {
+            const int64_t begin = track.file->samples() - track.unread, size = std::min(track.unread, int64_t{ kFileStep });
+            const auto    pcm = track.file->read(begin, begin + size);
+            if (pcm) hear(t, *pcm);
+            else warn(pcm.error().message);
+            track.unread = pcm ? track.unread - size : 0;
+            continue;
+        }
         const auto pcm = track.source->read(kFileStep);
         if (pcm) add(t, *pcm);
         else warn(pcm.error().message);
         if (!pcm || pcm->empty() || track.failed) track.source.reset();
     }
-    if (reading && std::ranges::none_of(tracks_, [](const Track & t) { return t.source.has_value(); })) end(now_ms());
+    if (reading && std::ranges::none_of(tracks_, has_sound)) end(now_ms());
     return reading;
 }
 
 void MeetingRecording::end(int64_t now) {
-    const bool live = meeting_.status == MeetingStatus::recording;
+    const bool live = meeting_.status == MeetingStatus::recording || resumed_;
     for (const auto t : kMeetingTracks) {
         auto & track = of(t);
         queue(t, track.chunker.finish());
         if (track.file) meeting_.track(t).samples = track.file->samples();
     }
     const int64_t system = meeting_.system.samples, microphone = meeting_.microphone.samples;
-    if (system && of(MeetingTrack::microphone).digital_silence) meeting_.microphone.warning = "digital_silence";
+    if (resumed_) now = meeting_.created_at_ms + to_ms(std::max(system, microphone));  // The files tell when the sound stopped.
+    // In an old file, a pause and a mute are zeros too. So only a track without any sound counts there.
+    const auto & mic = of(MeetingTrack::microphone);
+    if (system && microphone && (resumed_ ? mic.zeros == microphone : mic.digital_silence)) meeting_.microphone.warning = "digital_silence";
     if (!system && !microphone) reason_ = live ? "No meeting audio was captured" : "no meeting audio was captured";
     else if (live && !microphone) meeting_.warning = "Microphone audio was unavailable";
     else if (live && !system) meeting_.warning = "System audio was unavailable";
@@ -169,10 +227,12 @@ void MeetingRecording::done(const Result<std::string> & text, const Settings & s
     waiting_.pop_front();
     if (line.text.empty()) return;
 
-    const std::string path = meeting_.folder + "/transcript.rolling.ndjson", row = line_row(line);
-    if (!rolling_) rolling_ = Fd(::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
-    if (!rolling_ || !write_all(rolling_.fd, row.data(), row.size(), ::lseek(rolling_.fd, 0, SEEK_END))) warn(std::format("failed to append {}", path));
-    meeting_.transcript = TranscriptKind::rolling;
+    if (!resumed_) {  // An old meeting has the draft from before. It stays until the transcript is complete.
+        const std::string path = meeting_.folder + "/transcript.rolling.ndjson", row = line_row(line);
+        if (!rolling_) rolling_ = Fd(::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
+        if (!rolling_ || !write_all(rolling_.fd, row.data(), row.size(), ::lseek(rolling_.fd, 0, SEEK_END))) warn(std::format("failed to append {}", path));
+        meeting_.transcript = TranscriptKind::rolling;
+    }
     lines_.insert(std::ranges::upper_bound(lines_, by_time(line), {}, by_time), std::move(line));
     if (voices_.name(meeting_, lines_)) save();
 }
@@ -190,6 +250,7 @@ void MeetingRecording::drop_parts(const std::string & reason) {
 const Meeting & MeetingRecording::publish(const MeetingLibrary & library, bool speaker_names) {
     const std::string note = skipped_ ? skip_note(skipped_, reason_) : reason_;
     if (!note.empty()) (void) write_file(meeting_.folder + "/transcript.error", note);
+    settle();
     meeting_.in_progress = false;
     if (lines_.empty() && !note.empty()) {
         meeting_.status = MeetingStatus::failed;
@@ -219,6 +280,7 @@ const Meeting & MeetingRecording::publish(const MeetingLibrary & library, bool s
 
 void MeetingRecording::interrupt(int64_t now) {
     if (!ended()) end(now);
+    settle();
     meeting_.status      = MeetingStatus::interrupted;
     meeting_.in_progress = false;
     save();

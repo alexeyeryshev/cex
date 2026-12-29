@@ -4,7 +4,8 @@
 //   commands.on("stop", [&] { return dictation.stop(), Reply("ok stopping"); });
 //   commands.on("play", [&](std::string id) -> Reply { return player.play(id) ? Reply("ok") : fail("invalid id"); });
 //   commands.on("retranscribe", [&](std::string id) -> Task<Reply> { ... });     // The answer comes later.
-//   auto server = ControlServer::open(data_path("ctl.sock"), commands);          // Only one app can open the socket.
+//   auto server = ControlServer::open(data_path("ctl.sock"));                    // Only one app can open the socket.
+//   server->serve(commands);                                                     // An earlier client waits for this.
 //
 //   const Answer a = ask_app(data_path("ctl.sock"), "play 12", 10s);             // In the other program.
 //
@@ -51,20 +52,25 @@ class Commands : NoCopy {
 
 class ControlServer {
   public:
-    static Result<ControlServer> open(const std::string & path, const Commands & commands);
+    static Result<ControlServer> open(const std::string & path);
+    // Answers the clients. An app can open the socket first, and add its commands while it starts.
+    void serve(const Commands & commands);
+
     ControlServer(ControlServer &&) = default;
     ~ControlServer() { stop_.request_stop(); }
 
   private:
-    ControlServer(Fd lock, OwnedFile socket) : lock_(std::move(lock)), socket_(std::move(socket)) {}
+    ControlServer(Fd lock, OwnedFile socket, Fd listener) : lock_(std::move(lock)), socket_(std::move(socket)), listener_(std::move(listener)) {}
     Fd               lock_;  // The app that has this lock owns the socket, so a socket without the lock is old.
     OwnedFile        socket_;
+    Fd               listener_;  // Clients wait here until `serve`.
     std::stop_source stop_;
 };
 
 struct Answer {
     enum Kind : uint8_t { no_app, no_answer, error, ok } kind = no_app;
     std::string text;
+    int         pid = 0;  // The process of the app.
 };
 // Sends a request and waits for the answer. For programs without a main loop.
 Answer ask_app(const std::string & path, std::string_view request, std::chrono::milliseconds time);

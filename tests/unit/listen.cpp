@@ -3,6 +3,8 @@
 #include "../../src/base/text.hpp"
 #include "../../src/listen/worker.hpp"
 
+#include <algorithm>
+
 namespace cex {
 using namespace listen;
 namespace {
@@ -106,11 +108,13 @@ TEST("a lexicon adds moves but no other commands") {
     CHECK_EQ(plan_of(*v, Mode::dictation, "Jump twice"), "dictate");
     CHECK_EQ(plan_of(*v, Mode::opencode, "Jump twice"), "");
     CHECK_EQ(plan_of(Mode::board, "Jump twice"), "");
+    const auto german = Lexicon::parse(R"({"motions":[{"id":"game.open","say":["öffne"]}]})");
+    CHECK(german && plan_of(*german, Mode::board, "Öffne.") == "game.open" && plan_of(*german, Mode::board, "ÖFFNE, up") == "game.open up");
     CHECK(Lexicon::parse("{}").has_value());
     for (const std::string_view bad : { "", "[]", R"({"motions":[],"motions":[]})", R"({"motions":5})", R"({"hints":[7]})", R"({"hints":["x"]})",
                                         R"({"hints":["a\tb"]})", R"({"motions":[{"id":"submit","say":["jump"]}]})",
                                         R"({"motions":[{"id":"game.","say":["jump"]}]})", R"({"motions":[{"id":"game.Hop","say":["jump"]}]})", R"({"motions":[{"id":"game.hop","say":[]}]})",
-                                        R"({"motions":[{"id":"game.hop","say":["Jump"]}]})", R"({"motions":[{"id":"game.hop","say":["up"]}]})",
+                                        R"({"motions":[{"id":"game.hop","say":["Jump"]}]})", R"({"motions":[{"id":"game.open","say":["Öffne"]}]})", R"({"motions":[{"id":"game.hop","say":["up"]}]})",
                                         R"({"motions":[{"id":"game.hop","say":["jump"]},{"id":"game.hop","say":["hop"]}]})",
                                         R"({"motions":[{"id":"game.hop","say":["jump"]},{"id":"game.dance","say":["jump"]}]})" })
         CHECK(!Lexicon::parse(bad));

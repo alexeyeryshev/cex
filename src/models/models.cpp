@@ -66,6 +66,7 @@ std::vector<Model> Models::scan() const {
     add(chosen);  // The user can select a file with any name.
     rename_duplicates(found, name_from_file);
     rename_duplicates(found, model_stem);
+    for (Model & m : found) m.ours = is_ours(m.path);
     std::ranges::stable_sort(found, {}, [&](const Model & m) { return std::pair(m.path != chosen, m.bytes); });
     return found;
 }
@@ -102,6 +103,23 @@ const Model * Models::find(std::string_view query) const {
 
 void Models::select(const Model & model) {
     (void) settings_.update([path = model.path](Settings & s) { s.model_path = path; });
+}
+
+// The user can put other files into the folder of Cex, and a link can lead to a file of another app.
+bool Models::is_ours(const std::string & path) const {
+    const auto file = file_info(path), folder = file_info(places_.own);
+    return folder_of(path) == places_.own && offer_of(file_name(path)) && file && !file->link && !file->folder && folder && !folder->link;
+}
+bool Models::can_remove(const Model & m) const {
+    const Model * const now     = selected();
+    const auto          arrives = [&](const ModelOffer & o) { return o.id == download_->id && equal_ascii(o.file, m.file); };
+    return m.ours && !(now && now->path == m.path) && !(job_ && std::ranges::any_of(places_.offers, arrives));
+}
+Result<> Models::remove(const Model & m, const std::function<Result<>(const std::string &)> & trash) {
+    if (!can_remove(m) || !is_ours(m.path)) return fail("Cex cannot delete {}", m.file);
+    const auto done = trash(m.path);
+    refresh();
+    return done;
 }
 
 std::string Models::cleanup_folder() const {

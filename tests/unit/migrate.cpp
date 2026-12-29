@@ -2,8 +2,10 @@
 
 #include "base/paths.hpp"
 #include "migrate/hex.hpp"
+#include "text/pipeline.hpp"
 
 #include <algorithm>
+#include <ranges>
 #include <sqlite3.h>
 #include <sys/stat.h>
 
@@ -21,8 +23,10 @@ struct Both {
     Both() { CHECK(make_folders(hex) && make_folders(cex)); }
     void     put(std::string_view name, std::string_view text) const { CHECK(write_file(std::format("{}/{}", hex, name), text).has_value()); }
     HexData  read() const { return read_hex({ &hex, 1 }); }
-    Imported run() {
-        const auto done = import_hex(read(), settings, history, router);
+    std::string     captures() const { return settings->capture_folder.empty() ? cex : settings->capture_folder; }
+    Result<Imported> import(const HexData & data) { return import_hex(data, settings, history, [this] { return captures(); }); }
+    Imported         run() {
+        const auto done = import(read());
         CHECK(done.has_value());
         return done.value_or(Imported{});
     }
@@ -39,6 +43,10 @@ std::string value(const HexData & d, std::string_view key) {
     return it == d.values.end() ? "-" : it->second;
 }
 std::string rules(const std::vector<Replacement> & r) { return replace_all(print_rules(r), "\n", ";"); }
+std::string terms(const std::vector<Term> & list) {
+    return join(list | std::views::transform([](const Term & t) { return t.sounds_like.empty() ? t.term : std::format("{} [{}]", t.term, join(t.sounds_like, ", ")); }), "; ");
+}
+std::string slugs(const std::vector<Binding> & list) { return join(list | std::views::transform(&Binding::text), " "); }
 
 // Everything in a folder: names, sizes, times, and contents.
 std::string fingerprint(const std::string & folder) {
@@ -82,6 +90,12 @@ TEST("single settings of Hex 3") {
         { R"({"history_retention":"30_days","meetings":{"retention":"month"}})", { { "history_retention", "30d" }, { "meetings_retention", "30d" } } },
         { R"({"history_retention":"never","meetings":{"retention":"off"}})", { { "history_retention", "off" }, { "meetings_retention", "-" } } },
         { R"({"group":{"meetings":{"retention":"month"}}})", { { "meetings_retention", "-" } } },
+        { R"({"meetings":{"show_recording_indicator":false,"calendar":{"remind":false}}})", { { "meetings_indicator", "0" }, { "meetings_reminder", "0" } } },
+        { R"({"meetings":{"calendar":{"connected":true}},"remind":false})", { { "meetings_indicator", "-" }, { "meetings_reminder", "-" } } },
+        { R"({"labs":{"hud_height":true,"hud_bottom_gap":120}})", { { "labs_hud_height", "1" }, { "labs_hud_bottom_gap", "120" }, { "hud_height", "-" } } },
+        { R"({"labs":{"hud_height":false,"hud_bottom_gap":999}})", { { "labs_hud_height", "0" }, { "labs_hud_bottom_gap", "400" } } },
+        { R"({"hud_height":true,"hud_bottom_gap":50,"labs":{"hud_height":26,"hud_bottom_gap":"low"}})", { { "labs_hud_height", "-" }, { "labs_hud_bottom_gap", "-" } } },
+        { R"({"labs":{"hud_bottom_gap":-1}})", { { "labs_hud_bottom_gap", "-" } } },
     };
     for (const auto & [json, want] : cases) {
         const HexData d = hex3(json);
@@ -90,8 +104,12 @@ TEST("single settings of Hex 3") {
     }
 }
 TEST("words and replacements of Hex 3") {
-    CHECK_EQ(rules(hex3(R"({"vocabulary":["OpenCode","dax",{"term":"DotScope","soundsLike":["dot scoop"]},{"term":"Beta","sounds_like":null},7,{"term":3}]})").replacements),
-             "opencode=>OpenCode;open code=>OpenCode;dotscope=>DotScope;dot scope=>DotScope;dot scoop=>DotScope;beta=>Beta");
+    const HexData words = hex3(R"({"vocabulary":["OpenCode"," dax ",{"term":"opencode","sounds_like":["open coat",42,null,"Open  Coat"],"soundsLike":["ignored"]},{"term":"DotScope","soundsLike":["dot scoop"]},
+                                                 {"term":"Beta","sounds_like":null},7,{"term":3},{"term":" "}],
+                                   "dictation_processing":{"default_mode":{"vocabulary":[{"term":"BloodHex","sounds_like":["blood hacks"]},{"term":"OpenCode","sounds_like":["open kode"]}]}}})");
+    CHECK_EQ(terms(words.vocabulary), "OpenCode [open coat, open kode]; dax; DotScope [dot scoop]; Beta; BloodHex [blood hacks]");
+    CHECK(words.replacements.empty() && words.skipped.empty() && words.summary() == "5 vocabulary terms");
+    CHECK(hex3(R"({"vocabulary":{"term":"No"}})").vocabulary.empty());
     CHECK_EQ(rules(hex3(R"({"a":[{"output":"OpenCode","matched_phrase":" open code "},{"matched_phrase":"OPEN CODE","output":"no"},{"matched_phrase":"x","output":""},{"matched_phrase":"","output":"y"}]})").replacements), "open code=>OpenCode");
     CHECK_EQ(hex3(R"({"replacements":[{"matched_phrase":"cafe","output":"caf\u00e9 \uD83D\uDE00"}]})").replacements.at(0).with, "café 😀");
 }
@@ -108,18 +126,19 @@ TEST("the modes of Hex 3") {
                 {"name": "Chat", "applications": ["Slack", "com.tinyspeck.slackmacgap", "slack", "  ", "Visual Studio Code.app"],
                  "browser_hosts": ["https://www.Discord.com/channels", "discord.com", "*.slack.com", ""],
                  "replacements": [{"matched_phrase": "okay", "output": "ok"}, {"output": "", "matched_phrase": "uh"}],
-                 "vocabulary": [{"term": "ChatOnly"}], "transformations": ["lowercase", "no-trailing-punctuation", "lowercase"]},
+                 "vocabulary": [{"term": "ChatOnly", "sounds_like": ["chatty"]}, "dax"], "transformations": ["lowercase", "no-trailing-punctuation", "lowercase"]},
                 {"name": "  Mail  ", "transformations": []}
             ]
         }
     })");
-    CHECK_EQ(rules(d.replacements), "hex three=>Hex 3;um=>;opencode=>OpenCode;open code=>OpenCode;bloodhex=>BloodHex;blood hex=>BloodHex;blood hacks=>BloodHex");
+    CHECK_EQ(rules(d.replacements), "hex three=>Hex 3;um=>");
+    CHECK_EQ(terms(d.vocabulary), "OpenCode; BloodHex [blood hacks]");
     CHECK(value(d, "dictation_transform") == "no-trailing-punctuation" && d.skipped.empty() && d.modes.size() == 2);
     const Mode & chat = d.modes.at(0);
     CHECK(chat.name == "Chat" && !chat.global && chat.id.starts_with("hex3-") && chat.id.size() == 21);
     CHECK_EQ(join(chat.apps, ","), "Slack,com.tinyspeck.slackmacgap,Visual Studio Code");
     CHECK_EQ(join(chat.hosts, ","), "discord.com,.slack.com");
-    CHECK_EQ(rules(chat.replacements), "okay=>ok;uh=>;chatonly=>ChatOnly;chat only=>ChatOnly");
+    CHECK_EQ(rules(chat.replacements), "okay=>ok;uh=>;chatonly=>ChatOnly;chat only=>ChatOnly;chatty=>ChatOnly");
     CHECK(chat.transform == "lowercase,no-trailing-punctuation" && d.modes[1].name == "Mail" && d.modes[1].transform == "none");
 }
 TEST("what Cex cannot take from the modes") {
@@ -132,8 +151,8 @@ TEST("what Cex cannot take from the modes") {
     const HexData d = hex3(raw);
     CHECK(d.replacements.empty() && d.modes.size() == 3 && d.modes[0].id != d.modes[1].id && d.modes[0].transform == "custom-ts" && d.modes[0].hosts == std::vector<std::string>{ "münchen.example" });
     CHECK(d.modes[2].name.size() == 126 && valid_utf8(d.modes[2].name));
-    CHECK_EQ(join(d.skipped, "; "), "Global: speech; mode 'チャット': site 'bad host with space'; mode 'チャット': site 'ftp://nope.example'; mode 'チャット': transformation 'bad id!'; mode 'チャット': transformation 'none'; "
-                                    "mode 'チャット': post_processing; mode 'チャット': speech; mode 'チャット': neutral_voice; mode 'チャット': prompt_rewrite; unnamed mode; malformed mode entry");
+    CHECK_EQ(join(d.skipped, "; "), "Global: speech; mode 'チャット': post_processing; mode 'チャット': speech; mode 'チャット': neutral_voice; mode 'チャット': prompt_rewrite; mode 'チャット': transformation 'bad id!'; "
+                                    "mode 'チャット': transformation 'none'; mode 'チャット': site 'bad host with space'; mode 'チャット': site 'ftp://nope.example'; unnamed mode; malformed mode entry");
     CHECK(list_skipped(d.skipped, 2).ends_with(", and 9 more") && list_skipped(d.skipped, 99) == join(d.skipped, ", ") && list_skipped({}, 2).empty());
     CHECK_EQ(join(hex3(R"({"dictation_processing":"oops"})").skipped, ";"), "dictation_processing");
     CHECK_EQ(join(hex3(R"({"dictation_processing":{"modes":{}}})").skipped, ";"), "dictation_processing.modes");
@@ -176,11 +195,46 @@ TEST("the shortcuts of Hex 3") {
     }
     CHECK_EQ(value(hex3(R"({"paste_last_hotkey":{"keys":[{"modifier":"control"},{"modifier":"shift"},{"code":9,"label":"V"}]}})"), "paste_last_hotkey"), "custom:tap:ctrl+shift+V");
     CHECK_EQ(value(hex3(R"({"paste_last_hotkey":null})"), "paste_last_hotkey"), "none");
-    CHECK_EQ(join(hex3(R"({"paste_last_hotkey":{"keys":[{"modifier":"option","side":"right"}]}})").skipped, ";"), "paste_last_hotkey");
+    // Cex keeps its shortcut if it cannot use the one of Hex.
+    for (const char * bad : { R"({"keys":[{"modifier":"option","side":"right"}]})", R"({"keys":[]})", R"({"keys":[{"modifier":"option"},{"code":53,"label":"Escape"}]})", R"("option+shift+v")", "7", "{}" }) {
+        Both b;
+        b.put("settings.json", std::format(R"({{"paste_last_hotkey":{}}})", bad));
+        CHECK_EQ(join(b.run().skipped, ";"), "paste_last_hotkey");
+        CHECK_EQ(b.value("paste_last_hotkey"), Binding::paste_last().text());
+    }
     CHECK(hex3(R"({"shortcut_mode":"toggle"})").press == Press::tap && hex3(R"({"double_tap_lock":false})").press == Press::hold);
     CHECK(!hex3(R"({"shortcut_mode":"sideways"})").press && hex3(R"({"shortcut_mode":"sideways"})").skipped.size() == 1 && !hex3(R"({"shortcut_mode":null})").press);
     const HexData nested = hex3(R"({"other":{"dictation_hotkey":{"keys":[{"modifier":"control","side":"left"}]},"shortcut_mode":"toggle"}})");
     CHECK(value(nested, "hotkey") == "-" && !nested.press && nested.skipped.empty());
+}
+TEST("more than one shortcut of Hex 3") {
+    // Without a word about the row that has no keys.
+    constexpr const char * rows = R"({"dictation_hotkey":{"keys":[{"modifier":"fn"}]},"shortcut_mode":"hold","double_tap_lock":false,"extra_dictation_hotkeys":[
+        {"binding":{"keys":[{"modifier":"fn"}]},"mode":"tap"},{"binding":null,"mode":"hold"},{"binding":{"keys":[{"code":119,"label":"End"}]},"mode":"hold_or_double_tap"},
+        {"binding":{"keys":[{"code":119,"label":"End"}]},"mode":"hold"},{"binding":{"keys":[{"code":0,"label":"A"}]},"mode":"hold"},{"binding":{"keys":[{"code":105,"label":"F13"}]},"mode":"bogus"},
+        {"binding":{"keys":[{"code":105,"label":"F13"}]},"mode":" Tap "},{"binding":{"modifiers":{},"key":{"code":115,"label":"Home"}},"mode":"double_tap"},
+        {"binding":{"keys":[{"modifier":"option","side":"right"}]},"mode":"hold"},{"binding":{"keys":[{"code":107,"label":"F14"}]},"mode":"hold"}]})";
+    Both b;
+    b.put("settings.json", rows);
+    const HexData d = b.read();
+    CHECK(value(d, "hotkey") == "fn" && join(d.skipped, ";") == "extra_dictation_hotkeys[4];extra_dictation_hotkeys[5]" && d.summary() == "2 settings");
+    CHECK(b.run().settings == 2 && b.value("extra_dictation_hotkeys") == "custom:auto:End custom:tap:F13 custom:2x:Home right-option");
+    CHECK(b.run().settings == 1 && slugs(b.settings->extra_dictation_hotkeys) == "custom:auto:End custom:tap:F13 custom:2x:Home right-option");  // Nothing is new.
+    b.put("settings.json", R"({"dictation_hotkey":{"keys":[{"modifier":"option"}]}})");  // This shortcut also has the right key.
+    CHECK(b.run().settings == 2 && b.value("extra_dictation_hotkeys") == "custom:auto:End custom:tap:F13 custom:2x:Home");
+
+    // The shortcuts of the user stay, and other shortcuts keep their keys.
+    Both c;
+    CHECK(c.settings.update([](Settings & s) { s.extra_dictation_hotkeys = { *Binding::parse("custom:F15") }, s.cancel_hotkey = *CancelKey::parse("custom:F13"), s.paste_last_hotkey = Binding::parse("custom:tap:Home"); }));
+    c.put("settings.json", rows);
+    CHECK(c.run().hotkey && c.value("extra_dictation_hotkeys") == "custom:F15 custom:auto:End right-option custom:F14");
+
+    const auto f14 = [](std::string_view more) { return hex3(std::format(R"({{{}"extra_dictation_hotkeys":[{{"binding":{{"keys":[{{"code":107,"label":"F14"}}]}}}}]}})", more)); };
+    CHECK(slugs(f14("").shortcuts) == "custom:auto:F14" && slugs(f14(R"("labs":{"more_dictation_shortcuts":true},)").shortcuts) == "custom:auto:F14" && f14(R"("labs":{"more_dictation_shortcuts":false},)").shortcuts.empty());
+    const HexData chat = hex3(R"({"extra_dictation_hotkeys":[{"binding":{"keys":[{"code":107,"label":"F14"}]},"mode":"tap","dictation_mode":"Email"},{"binding":{"keys":[{"code":113,"label":"F15"}]},"mode":"hold","dictation_mode":"  "}]})");
+    CHECK(slugs(chat.shortcuts) == "custom:tap:F14 custom:F15" && join(chat.skipped, ";") == "extra_dictation_hotkeys.dictation_mode");
+    CHECK(hex3(R"({"extra_dictation_hotkeys":null})").skipped.empty() && join(hex3(R"({"extra_dictation_hotkeys":{}})").skipped, ";") == "extra_dictation_hotkeys");
+    CHECK_EQ(join(hex3(R"({"extra_dictation_hotkeys":[7,{"mode":"bogus"},{"mode":3},{}]})").skipped, ";"), "extra_dictation_hotkeys[0];extra_dictation_hotkeys[1];extra_dictation_hotkeys[2]");
 }
 TEST("the history of Hex 3") {
     const HexData d = hex3("{}", R"({"version":1,"next_id":2,"note":"\"entries\":[fake]","entries":[
@@ -228,13 +282,13 @@ TEST("damaged files of Hex 3") {
         CHECK(hex3(bad).values.empty());
     }
     Both b;
-    CHECK_EQ(import_hex(b.read(), b.settings, b.history, b.router).error().message, "No Hex 3 settings.json or history.json found");
+    CHECK_EQ(b.import(b.read()).error().message, "No Hex 3 settings.json or history.json found");
     CHECK(::mkdir((b.hex + "/history.json").c_str(), 0700) == 0);
-    CHECK_EQ(import_hex(b.read(), b.settings, b.history, b.router).error().message, "could not read Hex history.json");
+    CHECK_EQ(b.import(b.read()).error().message, "could not read Hex history.json");
     b.put("settings.json", "{\"typing_wpm\":88}");
     CHECK_EQ(b.run().note(), "Imported 1 setting from Hex. History skipped: could not read Hex history.json.");
     b.put("settings.json", "{\"typing_wpm\":99");
-    CHECK_EQ(import_hex(b.read(), b.settings, b.history, b.router).error().message, "Hex settings.json is not a valid complete JSON object");
+    CHECK_EQ(b.import(b.read()).error().message, "Hex settings.json is not a valid complete JSON object");
     CHECK_EQ(b.value("typing_wpm"), "88");
     CHECK(remove_tree(b.hex + "/history.json").has_value() && ::symlink("/dev/zero", (b.hex + "/history.json").c_str()) == 0);
     CHECK_EQ(b.read().history_error, "could not read Hex history.json");
@@ -278,6 +332,24 @@ TEST("an import from Hex 3 adds what is new") {
     CHECK(b.history.open()->totals().entries == 4 && b.settings->dictation_modes.size() == 3 && signals == 1);
     CHECK_EQ(fingerprint(b.hex), before);
 }
+TEST("the vocabulary of Hex 3 becomes terms") {
+    Both b;
+    // An older version of Cex made these rules from the terms. The last two are different: one is from the user, and one also changes parts of words.
+    CHECK(b.settings.update([](Settings & s) { s.replacements = parse_replacements("opencode=>OpenCode;open coat=>OpenCode;keep me=>KeepMe;~blood hacks=>BloodHex"); }));
+    b.put("settings.json", R"({"typing_wpm":77,"replacements":[{"matched_phrase":"open kode","output":"Mine"}],
+                               "vocabulary":[{"term":"OpenCode","sounds_like":["open coat","open kode"]},{"term":"BloodHex","sounds_like":["blood hacks"]}]})");
+    CHECK_EQ(b.run().note(), "Imported 1 replacement, 2 vocabulary terms from Hex.");
+    CHECK_EQ(rules(b.settings->replacements), "keep me=>KeepMe;~blood hacks=>BloodHex;open kode=>Mine");
+    CHECK_EQ(terms(b.settings->vocabulary), "OpenCode [open coat, open kode]; BloodHex [blood hacks]");
+    CHECK_EQ(plain_transcript("open coat and open kode", *b.settings), "OpenCode and Mine");  // The rule of the user goes first.
+    CHECK_EQ(b.run().note(), "Imported 1 setting from Hex.");
+    b.put("settings.json", R"({"vocabulary":[{"term":"opencode","sounds_like":["open code"]}]})");
+    CHECK_EQ(b.run().note(), "Updated vocabulary from Hex.");
+    CHECK_EQ(terms(b.settings->vocabulary), "OpenCode [open coat, open kode, open code]; BloodHex [blood hacks]");
+    CHECK_EQ(b.run().note(), "No new replacements in Hex.");
+    CHECK_EQ((Imported{ .duplicates = 2, .terms = 1, .settings = 3, .hotkey = true, .new_sounds = true }.note()), "Imported 1 vocabulary term, 3 settings from Hex (2 skipped).");
+    CHECK_EQ((Imported{ .duplicates = 2, .new_sounds = true }.note()), "Updated vocabulary from Hex (2 skipped).");
+}
 TEST("the time limits only grow, and a mode gets a new transformation") {
     Both b;
     CHECK(b.settings.update([](Settings & s) { s.history_retention = Retention::week; }));
@@ -311,7 +383,7 @@ TEST("an import from Hex 4") {
             (10, 'um one', 'One.', 'com.a', 'p.gguf', 900, 40, 1, '', 0, 'Uno.', 7, 'uno', 'old.gguf', 33),
             (99, 'two', 'Two.', 'com.b', 'p.gguf', 800, 30, 1, '/elsewhere/recordings/rec-2.wav', 3, 'Zwei.', 0, '', '', -1),
             (98, 'x', 'Out.', '', '', -5, 99999999999, 1, '../secret.wav', 6, '', 0, '', '', -1), (97, 'x', 'Link.', '', '', 1, 1, 1, '/x/rec-9.wav', 6, '', 0, '', '', -1), (96, '', ' ', '', '', 1, 1, 0, '', 0, '', 0, '', '', -1);
-        INSERT INTO settings VALUES ('scope','silk-braid'), ('haptics','0'), ('hotkey','fn-tap'), ('history_retention','24h'), ('first_launch_done','1'), ('updater_rollout_bucket','7'), ('model_path','/missing.gguf'), ('unknown','1'),
+        INSERT INTO settings VALUES ('scope','silk-braid'), ('haptics','0'), ('hotkey','fn-tap'), ('history_retention','24h'), ('first_launch_done','1'), ('onboarding_done','1'), ('extra_dictation_hotkeys','custom:auto:End bad fn custom:F13'), ('labs_hud_height','1'), ('labs_hud_bottom_gap','96'), ('updater_rollout_bucket','7'), ('model_path','/missing.gguf'), ('unknown','1'),
             ('sfx_volume','9'), ('meetings_providers','zoom.us|Zoom|always_record;bad;meet.google.com|Meet|never'), ('auto_submit_apps','com.a,com.b'), ('snippets','sig=>Best\nAlex'), ('stop_phrase_text','over and out'),
             ('replacements','OpenCode=>OpenCode;open code=>OpenCode;~colour=>color;um=>'), ('vocab_v2_hexwords','{"version":1,"terms":[{"term":"OpenCode","soundsLike":["open code"]}]}'),
             ('personal_commands','c1' || char(9) || 'my mail' || char(9) || 'a\tb\nc' || char(9) || '0' || char(10) || 'bad line'),
@@ -321,12 +393,13 @@ TEST("an import from Hex 4") {
     )sql");
     const std::string before = fingerprint(b.hex);
     const HexData     data   = b.read();
-    CHECK_EQ(data.summary(), "4 transcripts, 2 replacements, 1 term, 1 snippet, 1 command, 2 modes, 7 settings");
+    CHECK_EQ(data.summary(), "4 transcripts, 2 replacements, 1 vocabulary term, 1 snippet, 1 command, 2 modes, 10 settings");
     const Imported done = b.run();
-    CHECK_EQ(done.note(), "Imported 4 transcripts, 2 replacements, 1 term, 1 snippet, 1 command, 2 modes, 6 settings from Hex (1 skipped).");
+    CHECK_EQ(done.note(), "Imported 4 transcripts, 2 replacements, 1 vocabulary term, 1 snippet, 1 command, 2 modes, 9 settings from Hex (1 skipped).");
 
+    CHECK(b.value("labs_hud_height") == "1" && b.value("labs_hud_bottom_gap") == "96");
     CHECK(b.value("scope") == "silk-braid" && b.value("haptics") == "0" && b.value("hotkey") == "fn-tap" && b.value("history_retention") == "forever" && !b.settings->first_launch_done && b.settings->updater_rollout_bucket == -1);
-    CHECK(b.value("model_path").empty() && b.settings->auto_submit_apps.size() == 2 && b.value("stop_phrase_text") == "over and out");
+    CHECK(b.value("model_path").empty() && b.settings->auto_submit_apps.size() == 2 && b.value("stop_phrase_text") == "over and out" && b.value("extra_dictation_hotkeys") == "custom:auto:End custom:F13");
     CHECK(b.settings->meetings_providers == std::vector<MeetingApp>{ { "zoom.us", "Zoom", MeetingPolicy::always_record }, { "meet.google.com", "Meet", MeetingPolicy::never_offer } });
     CHECK_EQ(rules(b.settings->replacements), "~colour=>color;um=>");
     CHECK(b.settings->vocabulary == std::vector<Term>{ { "OpenCode", { "open code" } } } && b.settings->snippets == std::vector<Snippet>{ { "sig", "Best\nAlex" } });
@@ -345,7 +418,7 @@ TEST("an import from Hex 4") {
     CHECK(one && one->raw == "um one" && one->cleanup_ms == 7 && one->old_raw == "uno" && one->old_model == "old.gguf" && one->old_asr_ms == 33 && one->app == "com.a" && one->audio_ms == 900);
     CHECK(out && out->audio_ms == 0 && out->asr_ms == UINT32_MAX && out->audio_bytes == 0);
     CHECK_EQ(list_folder(b.history.recordings()).size(), 1u);
-    CHECK_EQ(b.run().note(), "Imported 6 settings from Hex (5 skipped).");
+    CHECK_EQ(b.run().note(), "Imported 8 settings from Hex (5 skipped).");
     CHECK_EQ(fingerprint(b.hex), before);
 }
 TEST("the database of Hex 4 stays as it is while Hex runs") {
@@ -366,7 +439,7 @@ TEST("a damaged database of Hex 4") {
         Both b;
         b.put("history.sqlite", bytes);
         const HexData d = b.read();
-        CHECK(d.settings_error == "could not read Hex history.sqlite" && d.history.empty() && !import_hex(d, b.settings, b.history, b.router));
+        CHECK(d.settings_error == "could not read Hex history.sqlite" && d.history.empty() && !b.import(d));
     }
     Both b;
     sql(b.hex + "/real.sqlite", kTables);
@@ -391,9 +464,69 @@ TEST("both versions of Hex at once") {
     CHECK(folders == std::vector<std::string>{ b.hex, old });
     const HexData d = read_hex(folders);
     CHECK(value(d, "typing_wpm") == "70" && value(d, "cleanup_enabled") == "0" && value(d, "hotkey") == "fn" && !d.press && d.history.size() == 3);
-    CHECK_EQ(import_hex(d, b.settings, b.history, b.router)->note(), "Imported 2 transcripts, 3 settings from Hex (1 skipped).");
+    CHECK_EQ(b.import(d)->note(), "Imported 2 transcripts, 3 settings from Hex (1 skipped).");
+
+    // A folder that has only meetings counts too.
+    const std::string empty = b.dir / "empty", meetings = b.dir / "meetings only";
+    CHECK(make_folders(empty) && make_folders(meetings + "/meetings/m-1"));
+    ::setenv("BLOOD_HEX_HOME", empty.c_str(), 1);
+    CHECK(hex_folders() == std::vector<std::string>{ old });
+    ::setenv("HEX_APPLICATION_SUPPORT_DIR", meetings.c_str(), 1);
+    CHECK(hex_folders() == std::vector<std::string>{ meetings });
+    ::setenv("HEX_APPLICATION_SUPPORT_DIR", empty.c_str(), 1);
+    CHECK(hex_folders().empty());
     ::unsetenv("BLOOD_HEX_HOME");
     ::unsetenv("HEX_APPLICATION_SUPPORT_DIR");
+}
+TEST("the files of Hex 4") {
+    Both       b;
+    const auto file = [](const std::string & path, std::string_view text) { CHECK(make_folders(folder_of(path)) && write_file(path, text)); };
+    const auto fill = [&](const std::string & captures) {
+        for (const char * name : { "screenshots/Hex Screenshot 1.png", "screenshots/two.JPG", "screenshots/.DS_Store", "screenshots/notes.txt", "screen-recordings/a.mp4", "screen-recordings/a.mp4.part",
+                                   "annotations/n1.hexannotation/annotation.json", "annotations/n1.hexannotation/frames/1.png", "annotations/old.scrawl/scrawl.json", "annotations/lost.hexannotation.zip" })
+            file(std::format("{}/{}", captures, name), name);
+        CHECK(::symlink("/etc/hosts", (captures + "/screenshots/link.png").c_str()) == 0);
+        file(captures + "/annotation-router/config.json", R"({"auto_send":"never","last_session":"ses_9","aliases":[],"sites":[{"pattern":"a.com","session":"ses_1","title":"One","server":""},{"pattern":"b.com","session":"ses_2"}],
+                                                              "apps":[{"pattern":"com.apple.Notes","session":"/work/notes"}]})");
+        file(b.hex + "/transform-trust.json", R"({"approved":"abc"})");
+        file(b.hex + "/meetings/m-1/manifest.json", R"({"schema_version":1,"id":"m-1","title":"Plan","status":"complete","created_at_ms":1781990000000})");
+        file(b.hex + "/meetings/m-1/transcript.ndjson", "{\"source\":\"system\",\"start_ms\":0,\"end_ms\":1000,\"text\":\"hello\"}\n");
+    };
+    sql(b.hex + "/history.sqlite", kTables);
+    fill(b.hex);
+    const std::string before = fingerprint(b.hex);
+    CHECK_EQ(b.read().summary(), "2 screenshots, 1 screen recording, 2 annotations, 1 meeting");
+    const Imported done = b.run();
+    CHECK_EQ(done.note(), "Imported 3 routing rules, 2 screenshots, 1 screen recording, 2 annotations, 1 meeting from Hex.");
+    CHECK(done.approval && read_file(b.cex + "/transform-trust.json") == R"({"approved":"abc"})");
+    CHECK(read_file(b.cex + "/screenshots/two.JPG") == "screenshots/two.JPG" && read_file(b.cex + "/annotations/n1.hexannotation/frames/1.png").has_value() && file_exists(b.cex + "/meetings/m-1/manifest.json"));
+    CHECK(list_folder(b.cex + "/screenshots").size() == 2 && list_folder(b.cex + "/screen-recordings").size() == 1 && list_folder(b.cex + "/annotations").size() == 2);
+    CHECK(b.router.config().auto_send == router::AutoSend::never && b.router.config().last_session == "ses_9" && b.router.config().sites.size() == 2);
+
+    // The second import finds everything. The choices of the user in Cex stay, and only the rules for new places come in.
+    CHECK_EQ(b.run().note(), "No new items in Hex.");
+    CHECK(b.router.save({ .auto_send = router::AutoSend::confident, .sites = { { .pattern = "a.com", .session = "mine" } } }) && write_file(b.cex + "/transform-trust.json", "mine") && write_file(b.cex + "/screenshots/two.JPG", "mine"));
+    const Imported again = b.run();
+    CHECK(again.routes == 2u && !again.approval && again.files().empty() && read_file(b.cex + "/transform-trust.json") == "mine" && read_file(b.cex + "/screenshots/two.JPG") == "mine");
+    CHECK(b.router.config().auto_send == router::AutoSend::confident && b.router.config().sites.at(0).session == "mine" && b.router.config().sites.at(1).session == "ses_2");
+    CHECK_EQ(fingerprint(b.hex), before);
+}
+TEST("a folder for the captures that both apps use") {
+    Both              b;
+    const std::string own = b.dir / "my captures";
+    CHECK(make_folders(own + "/screenshots") && make_folders(own + "/annotation-router") && write_file(own + "/screenshots/a.png", "a"));
+    CHECK(write_file(own + "/annotation-router/config.json", R"({"sites":[{"pattern":"a.com","session":"ses_1"}],"a key of Hex":1})"));
+    CHECK(make_folders(b.hex + "/screenshots") && write_file(b.hex + "/screenshots/before.png", "from the time before the setting"));
+    sql(b.hex + "/history.sqlite", std::format("{} INSERT INTO settings VALUES ('capture_folder','{}');", kTables, own));
+    const std::string before = fingerprint(own);
+    const Imported    done   = b.run();
+    CHECK(done.routes == 0u && done.files().empty() && b.value("capture_folder") == own && !file_exists(b.cex + "/screenshots") && !file_exists(b.cex + "/annotation-router"));
+    CHECK_EQ(fingerprint(own), before);
+}
+TEST("a mode of Hex 3 with the name Global") {
+    Both b;
+    b.put("settings.json", R"({"dictation_processing":{"modes":[{"name":"global","applications":["Notes"]},{"name":"Mail","applications":["Mail"]}]}})");
+    CHECK(b.run().modes == 1 && b.settings->dictation_modes.size() == 2 && b.settings->dictation_modes[0].global && b.settings->dictation_modes[0].apps.empty());
 }
 
 }  // namespace cex

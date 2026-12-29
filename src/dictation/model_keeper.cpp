@@ -27,6 +27,10 @@ SpeechOptions ModelKeeper::options(std::string_view language) const {
     return { .language = speech_language(file(), language.empty() ? s.model_lang : language), .vocabulary = speech_vocabulary(s) };
 }
 
+std::string ModelKeeper::draft_language(std::string_view language) const {
+    return speech_language(file_name(draft_wanted_.path), shown_language(file(), language.empty() ? settings_->model_lang : language));
+}
+
 // Many changes are not about the models, and a model that did not start must not start again and again.
 void ModelKeeper::update() {
     const Settings & s       = *settings_;

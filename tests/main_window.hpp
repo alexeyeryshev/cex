@@ -29,13 +29,16 @@ struct FakeDictation final : DictationControl {
     void               start(bool, Time) override { ++starts; }
     void               stop(Time) override {}
     void               cancel() override {}
+    void               ask_to_cancel() override {}
+    void               keep_recording() override {}
     void               typed() override {}
     void               clicked(Fn<void()>) override {}
     int                starts = 0;
 };
 
 struct TestLook {
-    bool     dark = true, blood = false;
+    bool     dark = true;
+    Skin     skin = Skin::standard;
     ui::Size size{ ui::size::window_w, ui::size::window_h };
 };
 struct TestWindow : NoCopy {
@@ -57,7 +60,7 @@ struct TestWindow : NoCopy {
 
     // The window opens the first page. `before` can change the settings first.
     TestWindow(std::vector<std::pair<Tab, Make>> make, const TestLook & look = {}, const std::function<void(TestWindow &)> & before = {})
-        : first(make.empty() ? Tab::general : make[0].first), stage(start(std::move(make), before), look.size, ui::make_theme(look.dark, look.blood)) {
+        : first(make.empty() ? Tab::general : make[0].first), stage(start(std::move(make), before), look.size, ui::make_theme(look.dark, look.skin)) {
         view.close = [this] { closed = true; };
     }
 

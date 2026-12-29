@@ -24,6 +24,19 @@ TEST("helper processes belong to their call app") {
     CHECK(zoom.known && zoom.browser.empty() && zoom.can_always_record() && zoom.headline() == "Zoom call detected");
     CHECK(!brave.known && brave.browser == "com.brave.Browser" && !brave.can_always_record());
     CHECK_EQ(call_of_app(kSlackKey)->headline(), "Slack huddle detected");
+
+    // The other names of an app belong to it too, in each case of the letters.
+    for (const auto & [id, app] : { std::pair("us.zoom.CptHost", "us.zoom.xos"), { "com.logmein.GoToMeeting", "com.logmein.goto" }, { "com.gather.gather.helper", "com.gather.GatherV2" },
+                                    { "app.tuple.sidekick", "app.tuple.app" }, { "io.aircall.phone", "io.aircall.workspace" }, { "com.tencent.tencentmeeting", "com.tencent.tencentmeeting" },
+                                    { "com.tencent.meeting", "com.tencent.meeting" }, { "com.vng.zalo", "com.vng.zalo" }, { "org.telegram.desktop", "ru.keepcoder.Telegram" } })
+        CHECK_EQ(key(id), app);
+    // WebKit and Chromium run the sound of each new browser in a helper.
+    for (const auto & [id, label] : { std::pair("company.thebrowser.dia.helper", "Dia"), { "net.imput.helium", "Helium" }, { "com.ardia.browser.helper", "Ardia" }, { "at.studio.AsideBrowser", "Aside" },
+                                      { "company.thebrowser.Browser", "Arc" }, { "app.zen-browser.plugincontainer", "Zen" } }) {
+        const auto call = call_of_app(id);
+        CHECK(call && call->label == label && !call->known && call->browser == call->key);
+    }
+    CHECK(call_of_app("com.viber.osx")->notes && call_of_app("com.tencent.xinWeChat")->notes && !zoom.notes && !call_of_app("com.ringcentral.glip")->notes);
 }
 TEST("the address of a page tells the call service") {
     const Call brave = *call_of_app("com.brave.Browser");
@@ -38,6 +51,16 @@ TEST("the address of a page tells the call service") {
     is("https://acme.webex.com/meet/room", "com.webex.meetingmanager", "Webex");
     is("https://team.daily.co/room", "daily.co", "Daily");
     is("https://user:secret@WWW.Discord.COM.:443/channels?x=1", "com.hnc.Discord", "Discord");
+    is("https://acme.zoomgov.com/wc/123/join", "us.zoom.xos", "Zoom");
+    is("https://app.cal.com/video/abc", "cal.com", "Cal Video");
+    is("https://mail.google.com/chat/u/0/#chat/space/1", "chat.google.com", "Google Chat");
+    is("https://m.facebook.com/messages/t/1", "messenger.com", "Messenger");
+    is("https://meet.goto.com/123456789", "com.logmein.goto", "GoTo");
+    is("https://8x8.vc/acme/room", "com.electron.8x8---virtual-office", "8x8 Work");
+    is("https://acme.larksuite.com/j/123", "com.larksuite.larkApp", "Lark");
+    is("https://clinic.doxy.me/doctor", "doxy.me", "Doxy.me");
+    is("https://acme.app.gong.io/call", "gong.io", "Gong");
+    is("https://bbb.school.example/html5client/join?sessionToken=x", "bbb.school.example", "BigBlueButton");
 
     // Other pages keep their host, and they need more time for an offer.
     const auto other = [&](const std::string & url, std::string_view host) {
@@ -50,6 +73,12 @@ TEST("the address of a page tells the call service") {
     other("https://notzoom.us/j/1", "notzoom.us");
     other("https://meet.google.com/landing", "meet.google.com");
     other("https://daily.co/blog", "daily.co");
+    other("https://docs.daily.co/reference", "docs.daily.co");
+    other("https://doxy.me/pricing", "doxy.me");
+    other("https://app.coderpad.io/login", "app.coderpad.io");
+    other("https://facebook.com/marketplace", "facebook.com");
+    other("https://app.gong.io/x", "app.gong.io");
+    other("https://meet.livekit.io/", "meet.livekit.io");
 
     for (const char * bad : { "", "brave://settings", "https://", "https://[::1]/x", "https://a b/", "file:///etc/passwd" }) CHECK(page(bad) == brave);
 }
@@ -70,18 +99,69 @@ TEST("the page with the call wins over the first page") {
     CHECK(first.url == "https://a.example" && first.title.empty());
 }
 TEST("rules for one app") {
-    Settings s;
-    CHECK(policy_of(s, "us.zoom.xos") == MeetingPolicy::ask);
+    Settings   s;
+    const auto rule = [&](std::string_view key) { return policy_of(s, { .key = std::string(key) }); };
+    CHECK(rule("us.zoom.xos") == MeetingPolicy::ask);
     set_policy(s, "us.zoom.xos", "Zoom", MeetingPolicy::always_record);
     set_policy(s, "teams.live.com", "Teams", MeetingPolicy::never_offer);
-    CHECK(policy_of(s, "us.zoom.xos") == MeetingPolicy::always_record && policy_of(s, "com.microsoft.teams2") == MeetingPolicy::never_offer);
+    CHECK(rule("us.zoom.xos") == MeetingPolicy::always_record && rule("com.microsoft.teams2") == MeetingPolicy::never_offer);
     // Older versions had several entries for Microsoft Teams.
     s.meetings_providers.push_back({ "teams.microsoft.com", "Teams", MeetingPolicy::ask });
     set_policy(s, "com.microsoft.teams2", "Microsoft Teams", MeetingPolicy::ask);
     CHECK(s.meetings_providers.size() == 2 && s.meetings_providers[1] == MeetingApp{ "com.microsoft.teams2", "Microsoft Teams", MeetingPolicy::ask });
     // The rules that had the old default follow the new default.
     set_default_policy(s, MeetingPolicy::never_offer);
-    CHECK(policy_of(s, "com.microsoft.teams2") == MeetingPolicy::never_offer && policy_of(s, "us.zoom.xos") == MeetingPolicy::always_record && policy_of(s, "other") == MeetingPolicy::never_offer);
+    CHECK(rule("com.microsoft.teams2") == MeetingPolicy::never_offer && rule("us.zoom.xos") == MeetingPolicy::always_record && rule("other") == MeetingPolicy::never_offer);
+}
+TEST("the rule for browsers is for each page without its own rule") {
+    const Call brave = *call_of_app("com.brave.Browser"), arc = *call_of_app("company.thebrowser.Browser"), zoom = *call_of_app("us.zoom.xos");
+    const Call meet = call_on_page(arc, { "https://meet.google.com/abc-defg-hij", "" }), board = call_on_page(arc, { "https://board.example/x", "" });
+    Settings   s;
+    // Hex 4 and older versions of Cex saved it with the key of Brave, so it did nothing in the other browsers.
+    s.meetings_providers = { { "com.brave.Browser", "Browser calls", MeetingPolicy::never_offer } };
+    CHECK(policy_of(s, brave) == MeetingPolicy::never_offer && policy_of(s, meet) == MeetingPolicy::never_offer && policy_of(s, zoom) == MeetingPolicy::ask);
+    set_policy(s, "meet.google.com", "Google Meet", MeetingPolicy::ask);
+    CHECK(policy_of(s, meet) == MeetingPolicy::ask && policy_of(s, board) == MeetingPolicy::never_offer);
+    set_policy(s, std::string(kBrowserCalls), std::string(kBrowserCalls), MeetingPolicy::always_record);
+    CHECK(s.meetings_providers.size() == 2 && s.meetings_providers[0].key == kBrowserCalls);
+    // Only a call service starts a recording without a question.
+    CHECK(policy_of(s, call_on_page(brave, { "https://whereby.com/room", "" })) == MeetingPolicy::always_record && policy_of(s, board) == MeetingPolicy::ask && policy_of(s, brave) == MeetingPolicy::ask);
+    // The capsule saves a rule for a Brave window without a page. It is not the rule for all browsers.
+    s.meetings_providers = { { "com.brave.Browser", "Brave", MeetingPolicy::never_offer } };
+    CHECK(policy_of(s, brave) == MeetingPolicy::never_offer && policy_of(s, meet) == MeetingPolicy::ask);
+}
+TEST("each app and website with a call gets a rule") {
+    const TempFolder  dir;
+    const std::string path = dir / "seen-calls.json";
+    const Call        zoom = *call_of_app("us.zoom.xos"), brave = *call_of_app("com.brave.Browser");
+    const Call        meet = call_on_page(brave, { "https://meet.google.com/abc-defg-hij", "" }), board = call_on_page(brave, { "https://board.example/x", "" });
+    constexpr int64_t minute = 60'000, start = 1'700'000'000'000;
+    // Hex 3 wrote this file.
+    CHECK(write_file(path, R"([{"key":"com.hnc.Discord","label":"Discord","application":"com.hnc.Discord","last_seen_ms":5},{"key":"doxy.me","label":"Doxy.me","last_seen_ms":9}])"));
+    SeenCalls  seen(path);
+    const auto keys = [&] {
+        std::string out;
+        for (const SeenCall & c : SeenCalls(path).list()) out += c.label + ' ';
+        return out;
+    };
+    CHECK(seen.list().size() == 2 && seen.list()[0].key == "doxy.me");
+    seen.note(meet, start), seen.note(board, start + minute), seen.note(meet, start + 2 * minute);
+    CHECK_EQ(keys(), "board.example Google Meet Doxy.me Discord ");  // A second call in the same hour changes nothing.
+    seen.note(meet, start + 61 * minute);
+    CHECK_EQ(keys(), "Google Meet board.example Doxy.me Discord ");
+
+    Settings s;
+    set_policy(s, "meet.google.com", "Google Meet", MeetingPolicy::always_record);
+    set_policy(s, "com.viber.osx", "Viber", MeetingPolicy::never_offer);
+    s.meetings_providers.push_back({ "com.brave.Browser", "Browser calls", MeetingPolicy::never_offer });
+    seen.note(brave, start + 62 * minute);
+    std::string rows;
+    for (const CallRule & r : call_rules(s, seen.list())) rows += std::format("{} {}{}{}\n", r.label, name_of(r.policy), r.seen_ms ? " seen" : "", r.always ? "" : " asks");
+    CHECK_EQ(rows, "Brave never_offer seen asks\nGoogle Meet always_record seen\nboard.example never_offer seen\nDoxy.me never_offer seen\nDiscord ask seen\n"
+                   "Slack huddles ask\nZoom ask\nViber never_offer\nBrowser calls never_offer\n");
+    for (int i = 0; i < 80; ++i) seen.note({ .key = std::format("host{}.example", i), .label = "x" }, start + i);
+    CHECK(seen.list().size() == 64 && seen.list()[0].key == "host79.example");
+    CHECK(SeenCalls(dir / "nothing.json").list().empty() && call_rules({}, {}).size() == 3);
 }
 
 // --- Detector ------------------------------------------------------------------------------------------------------
@@ -401,7 +481,7 @@ TEST("random calls keep the rules of the detector") {
             CHECK(!c.recording || !c.detector.offer());
             CHECK(c.recording || !c.detector.ended());
             CHECK(!c.detector.deadline() || *c.detector.deadline() >= c.now);
-            if (c.detector.offer()) CHECK(policy_of(c.settings, c.detector.offer()->key) == MeetingPolicy::ask);
+            if (c.detector.offer()) CHECK(policy_of(c.settings, *c.detector.offer()) == MeetingPolicy::ask);
         }
     }
 }
@@ -471,15 +551,16 @@ TEST("the menu shows the next events") {
     CHECK(start_label(1000, 1000) == "now" && start_label(999, 1000) == "now" && start_label(1000 + 59'999, 1000) == "in <1m" && start_label(1000 + 60'000, 1000) == "in 1m");
     CHECK(start_label(5 * 60'000, 0) == "in 5m" && start_label(hour, 0) == "in 1h" && start_label(90 * 60'000, 0) == "in 1h 30m");
 }
-TEST("only safe web addresses open") {
-    const auto link = [](std::string url, std::string place = "") { return call_link({ .url = std::move(url), .location = std::move(place) }); };
-    CHECK_EQ(link("  HTTPS://Example.com/Path  "), "HTTPS://Example.com/Path");
-    CHECK_EQ(link("http://example.com"), "http://example.com");
-    for (const char * bad : { "javascript:alert(1)", "file:///etc/passwd", "https://example.com/a b", "https://", "https:///path", "https://?x", "ftp://example.com", "https://a\x7f" })
-        CHECK_EQ(link(bad), "");
-    CHECK_EQ(link("javascript:alert(1)", "Join at https://call.example/abc)."), "https://call.example/abc");
-    CHECK_EQ(link("", "https:// or https://b.example/2, Room 4"), "https://b.example/2");
-    CHECK_EQ(link("file:///tmp/x", "Room 4"), "");
+TEST("an invitation opens only a known call service") {
+    CHECK_EQ(call_link("  HTTPS://Acme.Zoom.us/j/123?pwd=x  "), "HTTPS://Acme.Zoom.us/j/123?pwd=x");
+    CHECK_EQ(call_link("Agenda: https://docs.google.com/d/1. Join (https://meet.google.com/abc-defg-hij), Room 4"), "https://meet.google.com/abc-defg-hij");
+    CHECK_EQ(call_link("<a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting/0?context=1\">Join</a>"), "https://teams.microsoft.com/l/meetup-join/19%3ameeting/0?context=1");
+    CHECK_EQ(call_link("http_link:http://acme.webex.com/meet/room!"), "http://acme.webex.com/meet/room");
+    CHECK_EQ(call_link("Webinar https://us02web.zoom.us/w/9 or https://whereby.com/room"), "https://us02web.zoom.us/w/9");
+    for (const char * bad : { "", "http", "https://", "Room 4", "https://example.com/zoom.us/j/1", "javascript:alert(1)", "file:///zoom.us/j/1", "ftp://zoom.us/j/1", "https://zoom.us/pricing", "https://notzoom.us/j/1",
+                              "https://zoom.us.evil.example/j/1", "https://zoom.us@evil.example/j/1", "https://evil.example\\@zoom.us/j/1", "https://evil.example/\\@zoom.us/j/1", "https://evil.example?x=@zoom.us/j/1",
+                              "https://evil.example#@zoom.us/j/1", "https://meet.google.com/new" })
+        CHECK_EQ(call_link(bad), "");
 }
 
 // --- Slack huddles -------------------------------------------------------------------------------------------------
@@ -516,15 +597,15 @@ TEST("the tiles of a huddle tell who speaks") {
     CHECK(!read_tiles(two).certain);
 }
 
-// --- The capsule ---------------------------------------------------------------------------------------------------
+// --- The capsule --------------------------------------------------------------------------------------------------
 
-// A capsule in a stage, with a clock of its own.
+// The capsule in a stage, with a clock of its own.
 struct CapsuleStage {
     using Act = Capsule::Action;
     Capsule::Time    now = Clock::now();
     std::vector<Act> actions;
     Capsule          capsule{ [this](Act a) { return actions.push_back(a), true; }, [this] { return now; } };
-    ui::Stage        stage{ [this](ui::Ui & ui) { capsule.draw(ui); }, { 640, 320 }, ui::make_theme(true, false), 1 };
+    ui::Stage        stage{ [this](ui::Ui & ui) { capsule.draw(ui); }, { 640, 320 }, ui::make_theme(true), 1 };
 
     explicit CapsuleStage(Capsule::Content content, Corner corner = Corner::top_left) {
         capsule.corner = corner;
@@ -544,71 +625,110 @@ struct CapsuleStage {
         stage.pointer(p);
         run(1);
     }
-    [[nodiscard]] ui::Rect pill() const {
-        constexpr auto r = Capsule::kRoom;
-        const auto     s = capsule.size_now();
-        const bool     right = capsule.corner == Corner::top_right || capsule.corner == Corner::bottom_right, bottom = capsule.corner == Corner::bottom_left || capsule.corner == Corner::bottom_right;
-        return { right ? 640 - r.right - s.w : r.left, bottom ? 320 - r.bottom - s.h : r.top, s.w, s.h };
-    }
-    bool took(Act a) { return std::exchange(actions, {}) == std::vector{ a }; }
+    [[nodiscard]] ui::Rect pill() const { return capsule.pill(); }
+    bool                   took(Act a) { return std::exchange(actions, {}) == std::vector{ a }; }
+    [[nodiscard]] auto     wait() { return stage.ui().next_frame(); }
 };
 
 TEST("each state of the capsule has its size and its buttons in all corners") {
     using C = Capsule;
-    const auto soon = Clock::now() + std::chrono::hours(1), before = Clock::now() - std::chrono::seconds(267);
+    const auto soon = Clock::now() + 23s, start = Clock::now() - std::chrono::seconds(267), early = Clock::now() - std::chrono::seconds(3661);
     struct Case {
         C::Content       content;
         ui::Size         size;
         std::string_view buttons;
-        bool             hover = false;
+        bool             open = false;
     };
-    for (const auto & [content, size, buttons, hover] : std::vector<Case>{
-             { C::Recording{ before }, { 150, 36 }, "" },
-             { C::Recording{ before }, { 252, 244 }, "Stop, Pause, Mute mic, Copy agent prompt, Copy transcript, Open in Cex", true },
-             { C::Recording{ before, true, true }, { 252, 244 }, "Stop, Resume, Unmute mic, Copy agent prompt, Copy transcript, Open in Cex", true },
-             { C::Ended{ "Slack Huddle", soon }, { 467, 44 }, "Stop now, Keep recording" },
-             { C::Ended{ "Zoom" }, { 467, 44 }, "Stop & transcribe, Keep recording" },
-             { C::Offer{ .title = "Record Design sync?", .key = "meet.google.com", .page = true }, { 385, 44 }, "Record, Not now, More" },
-             { C::Reminder{ "Weekly architecture review", "Starts in 3m", true }, { 512, 44 }, "Dismiss, Record, Join" },
-             { C::Reminder{ "Weekly architecture review", "Starts now" }, { 512, 44 }, "Dismiss, Record" },
-             { C::Saved{ "Design sync", 1'842'000 }, { 252, 122 }, "Open in Cex, Dismiss, Copy agent prompt, Copy transcript" },
+    for (const auto & [content, size, buttons, open] : std::vector<Case>{
+             { C::Recording{ start }, { 112, 36 }, "" },
+             { C::Recording{ early }, { 132, 36 }, "" },
+             { C::Recording{ .since = start, .muted = true }, { 132, 36 }, "" },
+             { C::Recording{ .since = start, .paused = true, .muted = true }, { 114, 36 }, "" },
+             { C::Recording{ .since = start, .warning = "Microphone is silent" }, { 246, 36 }, "" },
+             { C::Recording{ .since = early, .warning = "Microphone is silent" }, { 266, 36 }, "" },
+             { C::Recording{ .since = early, .warning = "Can’t hear the call" }, { 254, 36 }, "" },
+             { C::Recording{ .since = start, .muted = true, .warning = "Microphone is silent" }, { 132, 36 }, "" },
+             { C::Recording{ .since = start, .paused = true, .warning = "Microphone is silent" }, { 114, 36 }, "" },
+             { C::Recording{ .since = start, .title = "Design sync", .warning = "Microphone is silent" }, { 272, 193 }, "Mute, Pause, Stop, Copy agent prompt, Copy transcript, Open in Cex", true },
+             { C::Recording{ start, "Design sync" }, { 272, 193 }, "Mute, Pause, Stop, Copy agent prompt, Copy transcript, Open in Cex", true },
+             { C::Recording{ start, "A title that needs much more space", true, true }, { 272, 193 }, "Unmute, Resume, Stop, Copy agent prompt, Copy transcript, Open in Cex", true },
+             { C::Ended{ soon }, { 432, 44 }, "Stop now, Keep recording" },
+             { C::Ended{}, { 436, 44 }, "Stop now, Keep recording" },
+             { C::Offer{ "Zoom call detected", "Zoom" }, { 334, 44 }, "Dismiss, Record, More" },
+             { C::Offer{ "Record Design sync?", "" }, { 308, 44 }, "Dismiss, Record" },
+             { C::Offer{ "Quarterly planning with the platform team and two other teams", "Google Meet" }, { 454, 44 }, "Dismiss, Record, More" },
+             { C::Reminder{ "Weekly architecture review", "Starts in 3m", true }, { 484, 44 }, "Dismiss, Record, Join" },
+             { C::Reminder{ "Standup", "Starts now" }, { 302, 44 }, "Dismiss, Record" },
+             { C::Saving{}, { 162, 44 }, "" },
+             { C::Saved{ "Design sync", 1'842'000 }, { 424, 44 }, "Dismiss, Open in Cex, Copy transcript, Copy prompt" },
          }) {
         for (const Corner corner : { Corner::top_left, Corner::top_right, Corner::bottom_left, Corner::bottom_right }) {
             CapsuleStage s(content, corner);
-            if (hover) s.point(s.pill().center());
-            CHECK_EQ(s.capsule.size_now().w, size.w);
-            CHECK_EQ(s.capsule.size_now().h, size.h);
-            CHECK(!s.capsule.moving());
+            if (open) s.point(s.pill().center());
+            const bool     right = corner == Corner::top_right || corner == Corner::bottom_right, bottom = corner == Corner::bottom_left || corner == Corner::bottom_right;
+            constexpr auto r     = C::kRoom;
+            CHECK(s.pill() == ui::Rect{ right ? 640 - r.right - size.w : r.left, bottom ? 320 - r.bottom - size.h : r.top, size.w, size.h });
+            CHECK_EQ(s.pill().w, size.w);
+            CHECK(!s.capsule.moving() && s.capsule.alpha() == 1);
             std::vector<std::string_view> labels;
             const auto &                  nodes = s.stage.ui().nodes();
             for (size_t i = 0; i < nodes.size(); ++i) {
-                labels.push_back(nodes[i].label);
-                CHECK(s.pill().inset(3).intersect(nodes[i].rect) == nodes[i].rect);
+                if (nodes[i].role != "text") labels.push_back(nodes[i].label);
+                CHECK(s.pill().intersect(nodes[i].rect) == nodes[i].rect);
                 for (size_t k = 0; k < i; ++k) CHECK(!nodes[i].rect.touches(nodes[k].rect));
             }
             CHECK_EQ(join(labels, ", "), buttons);
         }
     }
 }
+TEST("the capsule tells VoiceOver what it shows") {
+    const auto   start = Clock::now() - std::chrono::seconds(66);
+    CapsuleStage s(Capsule::Recording{ start });
+    const auto   tells = [&](std::string_view label, std::string_view value) {
+        const auto * n = s.stage.find(label);
+        return n && n->role == "text" && n->value == value;
+    };
+    CHECK(tells("Recording", "1:07"));
+    s.show(Capsule::Recording{ .since = start, .paused = true, .warning = "Microphone is silent" }), CHECK(tells("Recording paused", "1:08"));
+    s.show(Capsule::Ended{ s.now + 30s }), CHECK(tells("Call ended", "Stops in 29 s"));
+    s.show(Capsule::Ended{}), CHECK(tells("Call ended", "Still recording"));
+    s.show(Capsule::Saving{}), CHECK(tells("Saving transcript…", ""));
+    s.show(Capsule::Saved{ "", 62'000 }), CHECK(tells("Meeting", "1:02"));
+    s.show(Capsule::Reminder{ "Standup", "Starts in 4m" }), CHECK(tells("Standup", "Starts in 4m"));
+    s.show(Capsule::Recording{ .since = start, .warning = "Microphone is silent" }), CHECK(tells("Microphone is silent", "1:14"));
+}
 TEST("the pointer opens a recording, and a click keeps it open") {
     CapsuleStage    s(Capsule::Recording{ Clock::now() });
     const ui::Point in = s.pill().center(), out{ 600, 300 };
-    const auto      open = [&] { return s.capsule.size().h > 100; };
+    const auto      open = [&] { return s.pill().size() == ui::Size{ 272, 193 }; };
     CHECK(!open());
     s.point(in), CHECK(open());
     s.point(out), CHECK(!open());
 
     s.point(in);
-    s.stage.click(in), s.point(out);  // The click closes an open capsule, and it stays closed under the pointer.
+    s.stage.click(in), s.point(out);  // The click closes an open card, and it stays closed under the pointer.
     CHECK(!open());
     s.point(in), CHECK(open());
     s.stage.click(in), s.run(1), CHECK(!open());
     s.stage.click(in), s.point(out), CHECK(open());  // The second click keeps it open without the pointer.
     s.stage.click(in), s.run(1), CHECK(!open());
 
-    // The lower part of an open capsule is still inside, and a new content under the pointer does not open.
-    s.point(out), s.point(in), s.point({ in.x, in.y + 180 }), CHECK(open());
+    // The lower part of an open card is still inside, and a new content under the pointer does not open.
+    s.point(out), s.point(in), s.point({ in.x, in.y + 160 }), CHECK(open());
     s.show(Capsule::Saved{ "Sync" }), s.show(Capsule::Recording{ Clock::now() }), CHECK(!open());
+    s.point(out), s.point(in), CHECK(open());
+}
+TEST("a click on Record does not open the card under the pointer") {
+    for (const Corner corner : { Corner::top_left, Corner::top_right }) {
+        CapsuleStage    s(Capsule::Offer{ "Zoom call detected", "Zoom" }, corner);
+        const ui::Point record = s.stage.find("Record")->rect.center();
+        s.point(record), s.stage.click(record);
+        CHECK(s.took(Capsule::Action::record));
+        // The pointer can still be on the smaller glass.
+        s.show(Capsule::Recording{ s.now }), CHECK_EQ(s.pill().h, 36.f);
+        s.point(s.pill().center()), CHECK_EQ(s.pill().h, corner == Corner::top_left ? 193.f : 36.f);
+        s.point({ 320, 300 }), s.point(s.pill().center()), CHECK_EQ(s.pill().h, 193.f);
+    }
 }
 TEST("buttons of the capsule") {
     using enum Capsule::Action;
@@ -617,8 +737,8 @@ TEST("buttons of the capsule") {
     const auto rect = [&](std::string_view label) { return s.stage.find(label)->rect; };
     s.stage.click(rect("Pause").center()), CHECK(s.took(pause));
     s.stage.click(rect("Copy transcript").center()), CHECK(s.took(copy_text));
-    s.run(0.1), CHECK(s.stage.find("Copied transcript") && s.stage.find("Copy agent prompt"));
-    s.run(1.6), CHECK(s.stage.find("Copy transcript"));
+    s.run(0.1), CHECK(s.stage.find("Copied") && !s.stage.find("Copy transcript") && s.stage.find("Copy agent prompt") && s.stage.find("Open in Cex"));
+    s.run(1.6), CHECK(s.stage.find("Copy transcript") && !s.stage.find("Copied"));
 
     // A swipe over a button is not a click.
     const ui::Point p = rect("Stop").center();
@@ -626,15 +746,32 @@ TEST("buttons of the capsule") {
     s.stage.pointer({ p.x + 9, p.y });
     s.stage.send({ .kind = ui::Event::Kind::up, .at = { p.x + 9, p.y } });
     CHECK(s.actions.empty());
+
+    s.show(Capsule::Saved{ "Sync", 1000 });
+    for (const auto & [label, action] : { std::pair("Copy transcript", copy_text), { "Copy prompt", copy_prompt }, { "Open in Cex", Capsule::Action::open }, { "Dismiss", dismiss } })
+        s.stage.click(rect(label).center()), CHECK(s.took(action));
+}
+TEST("the parts of the card take clicks when they show") {
+    // Clicks a button of the growing card when the glass has this height.
+    const auto works = [](float height, std::string_view label) {
+        CapsuleStage s(Capsule::Recording{ Clock::now() });
+        s.stage.pointer(s.pill().center());
+        for (int i = 0; i < 60 && s.pill().h < height; ++i) s.run(1.0 / 60);
+        const auto * n = s.stage.find(label);
+        if (n) s.stage.click(n->rect.center());
+        return !s.actions.empty();
+    };
+    CHECK(!works(60, "Stop") && works(130, "Stop"));  // The glass uncovers the buttons before the rows.
+    CHECK(!works(120, "Copy transcript") && works(150, "Copy transcript") && !works(150, "Open in Cex") && works(185, "Open in Cex"));
 }
 TEST("the rules of an offer") {
     using enum Capsule::Action;
-    Capsule::Offer offer{ .title = "Google Meet call detected", .app = "Google Meet", .key = "meet.google.com", .page = true };
+    Capsule::Offer offer{ .title = "Google Meet call detected", .app = "Google Meet" };
     CapsuleStage   s(offer);
     CHECK(s.stage.press("More") && s.took(read_rules));
-    s.run(1), CHECK(s.stage.find("Always record") && s.stage.find("Don't offer") && !s.stage.find("Record"));
-    CHECK(s.stage.press("Cancel") && s.took(leave_rules));
-    s.run(1), CHECK(s.stage.find("Record") && !s.stage.find("Cancel"));
+    s.run(1), CHECK(s.stage.find("Always record") && s.stage.find("Don’t offer") && !s.stage.find("Record") && s.pill().w == 362);
+    CHECK(s.stage.press("Back") && s.took(leave_rules));
+    s.run(1), CHECK(s.stage.find("Record") && !s.stage.find("Back"));
 
     // The name of the meeting arrives, and the capsule goes back to the question.
     CHECK(s.stage.press("More") && s.took(read_rules));
@@ -643,7 +780,16 @@ TEST("the rules of an offer") {
 
     offer.always = false, s.show(offer);
     CHECK(s.stage.press("More"));
-    s.run(1), CHECK(!s.stage.find("Always record") && s.stage.find("Don't offer"));
+    s.run(1), CHECK(!s.stage.find("Always record") && s.stage.find("Don’t offer"));
+}
+TEST("the old content of the capsule dissolves, and it takes no clicks") {
+    CapsuleStage    s(Capsule::Offer{ "Zoom call detected", "Zoom" });
+    const ui::Point record = s.stage.find("Record")->rect.center();
+    s.capsule.show(Capsule::Saving{}), s.run(0.04);
+    CHECK(s.pill().w > 162 && s.pill().w < 334);  // The walls are on their way.
+    s.stage.click(record);
+    CHECK(s.actions.empty() && s.stage.find("Record"));
+    s.run(1), CHECK(!s.stage.find("Record") && s.pill().w == 162);
 }
 TEST("a saved meeting stays for 15 seconds, and the pointer stops the time") {
     CapsuleStage s(Capsule::Saved{ "Design sync", 1000 });
@@ -658,19 +804,84 @@ TEST("a saved meeting stays for 15 seconds, and the pointer stops the time") {
     s.point({ 600, 300 });
     CHECK(!dismissed(0.5) && dismissed(2));
 }
-TEST("a capsule without movement needs no frames") {
-    using namespace std::chrono_literals;
-    const auto wait = [](CapsuleStage & s) { return s.stage.ui().next_frame(); };
-    CapsuleStage offer(Capsule::Offer{ .title = "Zoom call detected", .key = "zoom", .page = true }), recording(Capsule::Recording{ Clock::now() });
-    CHECK(!wait(offer) && wait(recording) > 500ms);  // Only the time of the recording changes.
-    CHECK(recording.capsule.hear(0.1f));
-    recording.run(1);
-    CHECK(wait(recording) <= 16ms && !recording.stage.ui().next_area().empty() && !recording.capsule.hear(0.1f));
-    CHECK(!recording.capsule.hear(0));
-    recording.run(4), CHECK(wait(recording) > 500ms);
+TEST("the capsule without movement needs no frames") {
+    CapsuleStage offer(Capsule::Offer{ "Zoom call detected", "Zoom" }), recording(Capsule::Recording{ Clock::now() }), paused(Capsule::Recording{ .since = Clock::now(), .paused = true });
+    CHECK(!offer.wait() && paused.wait() > 100ms);  // Only the time of the recording changes.
+    CHECK(recording.wait() == 33ms);                // The light breathes after the start, and after each word.
+    recording.run(14), CHECK(recording.wait() > 100ms);
+    CHECK(!recording.capsule.hear(0, 0) && recording.capsule.hear(0, 0.1f));
+    recording.run(0.1);
+    CHECK(recording.wait() == 33ms && !recording.stage.ui().next_area().empty() && !recording.capsule.hear(0.1f, 0));
+    recording.run(14), CHECK(recording.wait() > 100ms);
+    CHECK(!paused.capsule.hear(0.1f, 0.1f) && !offer.capsule.hear(0.1f, 0.1f));
 
     offer.capsule.hide(), offer.run(1);
-    CHECK(offer.capsule.gone() && !wait(offer) && offer.stage.ui().nodes().empty());
+    CHECK(offer.capsule.gone() && !offer.wait() && offer.stage.ui().nodes().empty());
+}
+TEST("the capsule goes away as a drop") {
+    CapsuleStage s(Capsule::Recording{ Clock::now() });
+    s.point(s.pill().center());
+    CHECK_EQ(s.pill().h, 193.f);
+    s.capsule.hide();
+    CHECK(!s.capsule.hear(0.2f, 0.2f));
+    float tall = 193, wide = 272, alpha = 1;
+    for (int i = 0; i < 60 && !s.capsule.gone(); ++i) {
+        s.run(1.0 / 60);
+        if (s.capsule.gone()) break;
+        CHECK(s.pill().h <= tall && s.pill().w <= wide + 1 && s.capsule.alpha() <= alpha && s.pill().right() < 640 && s.pill().x == 44);
+        tall = s.pill().h, wide = s.pill().w, alpha = s.capsule.alpha();
+        if (i < 3) CHECK_EQ(alpha, 1.f);          // First the glass becomes a pill,
+        if (i < 2) CHECK(tall < 193 && s.stage.find("Stop"));
+        s.stage.click({ 100, 90 });               // and it takes no clicks.
+    }
+    CHECK(s.capsule.gone() && s.actions.empty() && tall < 45 && wide < 70 && alpha < 0.1f);
+
+    // A new content stops the way out.
+    s.show(Capsule::Offer{ "Zoom call detected", "Zoom" });
+    s.capsule.hide(), s.run(0.1), CHECK(s.pill().w < 334);
+    s.show(Capsule::Offer{ "Zoom call detected", "Zoom" });
+    CHECK(s.pill().w == 334 && s.capsule.alpha() == 1 && s.stage.press("Record") && s.took(Capsule::Action::record));
+}
+TEST("without motion, the capsule only fades") {
+    CapsuleStage s(Capsule::Offer{ "Zoom call detected", "Zoom" });
+    s.capsule.still = true;
+    s.show(Capsule::Offer{ "Zoom call detected", "Zoom" });
+    const auto still = [&](ui::Rect at) {
+        for (int i = 0; i < 6; ++i) {
+            s.run(1.0 / 60);
+            if (!s.capsule.gone()) CHECK(s.pill() == at);
+        }
+    };
+    s.capsule.show(Capsule::Saving{}), still({ 44, 34, 162, 44 });
+    s.capsule.hide(), still({ 44, 34, 162, 44 }), CHECK(s.capsule.alpha() < 0.9f);
+    s.run(1), CHECK(s.capsule.gone());
+}
+TEST("the light of the capsule") {
+    CapsuleStage s(Capsule::Offer{ "Zoom call detected", "Zoom" });
+    bool         ready = false;
+    s.capsule.prepare([&] { ready = true; });
+    if (!CHECK(run_until([&] { return ready; }))) return;
+    // The color on the left end, minus the color of clear glass there.
+    const auto left = [&](int channel) {
+        s.stage.send({});
+        const auto all = s.stage.pixels();
+        const auto at  = [&](int shift) { return static_cast<int>(all[static_cast<size_t>(s.pill().center().y) * 640 + 46] >> shift & 255); };
+        return at(channel) - at(16);
+    };
+    const auto red = [&] { return left(0); };
+    s.run(1), CHECK(std::abs(red()) < 12);
+    s.show(Capsule::Recording{ s.now }), s.run(2), CHECK(red() > 60);
+    s.run(14), CHECK(red() > 40 && s.wait() > 100ms);  // It rests, and it needs no frames.
+    const int quiet = red();
+    for (int i = 0; i < 20; ++i) s.capsule.hear(0, 0.3f), s.run(0.05);
+    CHECK(red() > quiet + 10);                         // It follows the call too.
+    s.show(Capsule::Recording{ .since = s.now, .paused = true }), s.run(1);
+    CHECK(red() > 40 && left(8) > 20 && s.wait() > 100ms);  // Amber.
+    s.show(Capsule::Recording{ s.now }), s.run(2);
+    s.capsule.hide();
+    int before = red();
+    for (int i = 0; i < 12 && !s.capsule.gone(); ++i) s.run(1.0 / 60), CHECK(red() <= before + 3), before = red();  // No red light at the end.
+    s.run(1), CHECK(s.capsule.gone());
 }
 TEST("the capsule keeps to its corner") {
     const ui::Rect screen{ 0, 25, 1440, 875 };
@@ -735,13 +946,12 @@ TEST("the window of the capsule") {
             return [rep colorAtX:rep.pixelsWide / 2 y:rep.pixelsHigh / 2].alphaComponent > 0.9;
         }
     };
-    // The pill stands 12 points from this corner of its screen.
+    // The pill stands 12 points from this corner at the right side of its screen.
     const auto stands_in = [&](Corner corner) {
         const NSRect   f = panel().frame, screen = NSScreen.screens.firstObject.frame;
         const ui::Rect frame{ float(f.origin.x), float(NSMaxY(screen) - NSMaxY(f)), float(f.size.width), float(f.size.height) }, room = ui::screen_at(frame.center()).visible;
         constexpr auto r = Capsule::kRoom;
-        return corner == Corner::top_left ? frame.x + r.left == room.x + 12 && frame.y + r.top == room.y + 12
-                                          : frame.right() - r.right == room.right() - 12 && frame.bottom() - r.bottom == room.bottom() - 12;
+        return frame.right() - r.right == room.right() - 12 && (corner == Corner::top_right ? frame.y + r.top == room.y + 12 : frame.bottom() - r.bottom == room.bottom() - 12);
     };
 
     FakeMac       mac;
@@ -751,7 +961,7 @@ TEST("the window of the capsule") {
     if (!CHECK(panel())) return;
     CHECK(!panel().canBecomeKeyWindow && !panel().visible && panel().level >= NSStatusWindowLevel && panel().sharingType == NSWindowSharingNone);
     CHECK(!panel().opaque && !panel().hasShadow && (panel().styleMask & NSWindowStyleMaskNonactivatingPanel));
-    CHECK(run_until([&] { return draw(); }) && stands_in(Corner::top_left));
+    CHECK(run_until([&] { return draw(); }) && stands_in(Corner::top_right));
     mac.set([](Settings & s) { s.meeting_capsule_corner = Corner::bottom_right; });
     CHECK(run_until([&] { return draw() && stands_in(Corner::bottom_right); }));
     CHECK(mac.press(Capsule::Action::dismiss));
@@ -779,12 +989,12 @@ TEST("the recording of an offer has the name of the call") {
     mac.users.f({ kBrave });
     CHECK(!mac.calls.capsule());
     mac.wait(2s);
-    CHECK(mac.shows<Capsule::Offer>() == Capsule::Offer{ "Design sync", "Google Meet", "meet.google.com", true, true });
+    CHECK(mac.shows<Capsule::Offer>() == Capsule::Offer{ "Design sync", "Google Meet" });
     CHECK(mac.press(Capsule::Action::record));
     if (!CHECK(mac.meetings.recording())) return;
     const Meeting & m = *mac.meetings.current();
     CHECK(m.title == "Design sync" && m.app == "Google Meet" && m.title_source == TitleSource::call);
-    CHECK(!mac.calls.offer() && mac.shows<Capsule::Recording>() == Capsule::Recording{ mac.shows<Capsule::Recording>()->since });
+    CHECK(!mac.calls.offer() && mac.shows<Capsule::Recording>() == Capsule::Recording{ mac.shows<Capsule::Recording>()->since, "Design sync" });
 
     CHECK(mac.press(Capsule::Action::mute) && mac.press(Capsule::Action::pause));
     CHECK(mac.shows<Capsule::Recording>()->paused && mac.shows<Capsule::Recording>()->muted);
@@ -820,11 +1030,11 @@ TEST("the rules of the capsule") {
     // The microphone must be free for a minute before the next offer.
     mac.users.f({}), mac.wait(61s), mac.users.f({ kZoom }), mac.wait(2s);
     CHECK(mac.press(Capsule::Action::never) && !mac.calls.capsule());
-    CHECK(policy_of(*mac.settings, kZoom.key) == MeetingPolicy::never_offer);
+    CHECK(policy_of(*mac.settings, kZoom) == MeetingPolicy::never_offer);
     mac.users.f({}), mac.wait(61s), mac.users.f({ kZoom, kSlack }), mac.wait(20s);
-    CHECK_EQ(mac.shows<Capsule::Offer>().value_or(Capsule::Offer{}).key, kSlack.key);
+    CHECK_EQ(mac.shows<Capsule::Offer>().value_or(Capsule::Offer{}).app, kSlack.label);
     CHECK(mac.press(Capsule::Action::always) && mac.meetings.current()->app == "Slack huddles");
-    CHECK(policy_of(*mac.settings, kSlack.key) == MeetingPolicy::always_record);
+    CHECK(policy_of(*mac.settings, kSlack) == MeetingPolicy::always_record);
 }
 TEST("a call with the rule always record needs no question") {
     FakeMac mac([](Settings & s) { s.meetings_policy = MeetingPolicy::always_record, s.meetings_stop_on_end = true; });
@@ -834,7 +1044,7 @@ TEST("a call with the rule always record needs no question") {
     mac.users.f({});
     mac.wait(3s);
     const auto end = mac.shows<Capsule::Ended>();
-    CHECK(end && end->call == "Zoom" && end->stop_at == mac.now + 30s);
+    CHECK(end && end->stop_at == mac.now + 30s);
     mac.wait(29s);
     CHECK(mac.meetings.recording());
     mac.wait(1s);
@@ -859,10 +1069,40 @@ TEST("the user keeps a recording after the call") {
     mac.wait(10min);
     CHECK(mac.meetings.recording());
 }
+TEST("the settings know each call that Cex saw") {
+    FakeMac    mac([](Settings & s) { s.meetings_policy = MeetingPolicy::never_offer; });
+    const auto rows = [&] {
+        std::string out;
+        for (const CallRule & r : mac.calls.rules())
+            if (r.seen_ms) out += r.label + ' ';
+        return out;
+    };
+    mac.pages["com.brave.Browser"] = { "https://meet.google.com/abc-defg-hij", "" };
+    mac.users.f({ kZoom }), mac.wait(1s), mac.users.f({ kBrave }), mac.wait(1s);
+    CHECK_EQ(rows(), "Google Meet Zoom ");  // Also without an offer, so that the user can change the rule.
+    // Another page can be anything, so it needs an offer.
+    mac.pages["com.brave.Browser"] = { "https://board.example/x", "" };
+    mac.users.f({}), mac.wait(5min), mac.users.f({ kBrave }), mac.wait(1min);
+    CHECK_EQ(rows(), "Google Meet Zoom ");
+    mac.set([](Settings & s) { s.meetings_policy = MeetingPolicy::ask; });
+    mac.wait(1min);
+    CHECK_EQ(rows(), "board.example Google Meet Zoom ");
+    mac.set([](Settings & s) { s.meetings_enabled = false; });
+    CHECK_EQ(mac.calls.rules().size(), 5u);
+}
+TEST("the user can turn the reminders off") {
+    FakeMac mac([](Settings & s) { s.meetings_reminder = false; });
+    mac.calendar.f({ event("1", mac.wall() + 60'000, mac.wall() + 40 * 60'000) });
+    CHECK(!mac.calls.capsule() && !mac.calls.next_step() && mac.calls.upcoming().size() == 1);
+    mac.set([](Settings & s) { s.meetings_reminder = true; });
+    CHECK(mac.shows<Capsule::Reminder>());
+    mac.set([](Settings & s) { s.meetings_reminder = false; });
+    CHECK(!mac.calls.capsule());
+}
 TEST("a reminder starts a recording or opens the call") {
     FakeMac mac;
     auto    soon = event("1", mac.wall() + 10 * 60'000, mac.wall() + 40 * 60'000), later = event("2", mac.wall() + 20 * 60'000, mac.wall() + 40 * 60'000);
-    soon.url     = "https://zoom.us/j/1";
+    soon.link    = "https://zoom.us/j/1";
     mac.calendar.f({ soon, later });
     CHECK(!mac.calls.capsule() && mac.calls.next_step() == mac.now + 5min);
     CHECK_EQ(mac.calls.upcoming().size(), 2u);
@@ -885,6 +1125,30 @@ TEST("a reminder starts a recording or opens the call") {
     mac.finish();
     CHECK(mac.shows<Capsule::Saved>());
 }
+TEST("the capsule tells that the last words become text") {
+    FakeMac mac([](Settings & s) { s.meetings_indicator = false; });
+    CHECK(mac.calls.record() && !mac.calls.capsule());  // The setting hides only the recording.
+    mac.slow = true, mac.speak();
+    mac.users.f({ kZoom });
+    CHECK(mac.meetings.stop() && mac.shows<Capsule::Saving>());
+    mac.wait(2s), CHECK(mac.shows<Capsule::Saving>());  // An offer waits.
+
+    // It becomes the saved meeting in one step, so the glass does not start to go away.
+    std::vector<std::pair<size_t, uint64_t>> shown;
+    uint64_t                                 turn = 0;
+    const auto _ = mac.calls.changed.connect([&] {
+        const auto c = mac.calls.capsule();
+        shown.push_back({ c ? c->index() : std::variant_npos, turn });
+    });
+    mac.users.f({}), mac.wait(20s);
+    CHECK(mac.shows<Capsule::Saving>());
+    shown.clear();
+    mac.slow = false;
+    CHECK(run_until([&] { return ++turn, mac.shows<Capsule::Saved>().has_value(); }) && mac.shows<Capsule::Saved>()->length_ms > 0);
+    for (size_t i = 1; i < shown.size(); ++i)
+        if (shown[i - 1].first == std::variant_npos) CHECK_EQ(shown[i - 1].second, shown[i].second);
+    CHECK(!shown.empty() && shown.back().first == Capsule::Content(Capsule::Saved()).index());
+}
 TEST("a saved meeting can go to the clipboard and to the window") {
     FakeMac mac;
     CHECK(mac.calls.record());
@@ -903,6 +1167,75 @@ TEST("a saved meeting can go to the clipboard and to the window") {
     CHECK(mac.shows<Capsule::Saved>());
     mac.users.f({ kZoom }), mac.wait(2s);
     CHECK(mac.press(Capsule::Action::dismiss) && !mac.calls.capsule());
+}
+TEST("a side of the call that gives no sound") {
+    const auto play = [](FakeMac & mac, MeetingTrack t, float loud) {
+        const std::vector<float> pcm(320, loud);
+        mac.sound[std::to_underlying(t)]({ .pcm = pcm });
+        (void) run_until([] { return false; }, 0.01);  // The first sound comes to `Calls` a moment later.
+        return mac.calls.silence();
+    };
+    const auto you = MeetingTrack::microphone, others = MeetingTrack::system;
+    const auto warning = [](const FakeMac & mac) { return mac.shows<Capsule::Recording>()->warning; };
+    {
+        // Another app has the microphone, so Cex gets only zeros.
+        FakeMac mac;
+        mac.users.f({ kZoom }), mac.wait(2s);
+        CHECK(mac.press(Capsule::Action::record) && play(mac, you, 0) == Silence::none);
+        mac.wait(10s), CHECK(play(mac, you, 0) == Silence::none && warning(mac).empty());
+        mac.wait(10s), CHECK(play(mac, you, 0) == Silence::microphone && warning(mac) == "Microphone is silent");
+        CHECK(play(mac, others, 0.2f) == Silence::microphone);
+        mac.users.f({}), CHECK(mac.calls.silence() == Silence::none);  // Now no app has it.
+        mac.users.f({ kZoom }), CHECK(mac.calls.silence() == Silence::microphone);
+        // The noise of a quiet room is a sound. After it, silence is a mute of the hardware, or a noise gate.
+        CHECK(play(mac, you, 1e-5f) == Silence::none && warning(mac).empty());
+        mac.wait(10min), CHECK(play(mac, you, 0) == Silence::none);
+        CHECK(!mac.calls.next_step());
+    }
+    {
+        // A microphone without blocks is silent too. In a recording without a call, the user perhaps wants no microphone.
+        FakeMac mac;
+        CHECK(mac.calls.record());
+        mac.wait(1min), CHECK(mac.calls.silence() == Silence::none);
+        mac.users.f({ kZoom }), CHECK(mac.calls.silence() == Silence::microphone);
+        CHECK(mac.meetings.stop() && mac.calls.silence() == Silence::none);
+    }
+    {
+        // Without the permission, macOS gives silence in place of the sound of the others.
+        FakeMac mac;
+        mac.hears = false;
+        CHECK(mac.calls.record() && play(mac, you, 0.2f) == Silence::none);
+        mac.wait(16s), CHECK(mac.calls.silence() == Silence::others && warning(mac) == "Can’t hear the call");
+        mac.hears = true, mac.calls.update();
+        CHECK(mac.calls.silence() == Silence::none);  // The others are quiet for a long time in many calls.
+        mac.hears = false, mac.calls.update(), CHECK(mac.calls.silence() == Silence::others);
+        CHECK(play(mac, others, 0.2f) == Silence::none);  // The sound tells more than the answer of macOS.
+    }
+}
+TEST("the last transcript goes to the clipboard") {
+    FakeMac    mac;
+    const auto copy = [&] {
+        clipboard::copy("nothing");
+        wait_for([](const Calls & calls) -> Task<bool> {
+            co_await calls.copy_last();
+            co_return true;
+        }(mac.calls));
+        return clipboard::text();
+    };
+    CHECK_EQ(copy(), "nothing");
+    CHECK(mac.calls.record());
+    const std::string first = mac.meetings.current()->id;
+    mac.finish();
+    CHECK(copy().contains("Hello there"));
+    ::usleep(2000);  // Another id.
+    CHECK(mac.calls.record());
+    CHECK(copy().contains("Hello there"));  // The new one has no words yet.
+    CHECK(wait_for([](Meetings & m, std::string id) -> Task<Result<Meeting>> { co_return co_await m.edit([id](const MeetingLibrary & l) { return l.rename(id, "The first one"); }); }(mac.meetings, first)));
+    CHECK(copy().contains("The first one"));
+    mac.speak();
+    mac.speak();
+    CHECK(mac.meetings.stop() && run_until([&] { return !mac.meetings.current(); }));
+    CHECK(copy().contains("Hello there") && !copy().contains("The first one"));
 }
 TEST("actions without their content do nothing") {
     FakeMac mac;

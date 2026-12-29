@@ -21,14 +21,14 @@ class Resampler {
 class VoiceGate {
   public:
     struct Flags {
-        bool speech = false, quiet = false;
+        bool speech = false, quiet = false, silent = false;
     };
-    void  begin() { voice_ = 0; }                  // A new recording.
-    void  learn(float rms, size_t samples);        // The sound of the room before a recording.
-    Flags add(float rms, size_t samples);
+    void  begin() { loudness_.clear(), last_ = {}; }  // A new recording. Give it the sound of the room first.
+    Flags add(std::span<const float> pcm);
 
   private:
-    float room_ = 0.010f, voice_ = 0;
+    Loudness             loudness_{ 5 * 16'000 };
+    std::array<float, 5> last_{};  // The levels of the last tenth of a second.
 };
 
 class BlockMaker {

@@ -39,8 +39,9 @@ class Speech : NoCopy {
     // of the Mac. This brings it back.
     void warm_up();
 
-    // The result is the error `kCancelled` after a request to stop.
-    Task<Result<Transcript>> transcribe(Pcm pcm, SpeechOptions options = {}, std::stop_token stop = {});
+    // The result is the error `kCancelled` after a request to stop. The first `before` samples are not in the piece, but they can
+    // help the model (piece.hpp).
+    Task<Result<Transcript>> transcribe(Pcm pcm, SpeechOptions options = {}, std::stop_token stop = {}, size_t before = 0);
 
   private:
     struct Worker;

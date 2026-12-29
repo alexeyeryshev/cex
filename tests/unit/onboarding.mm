@@ -76,9 +76,9 @@ struct Visit : Tour {
     Page      page;
     ui::Stage stage;
 
-    explicit Visit(const Moment & m, float size = 1, bool dark = true, bool still = false, float pixels = 1)
+    explicit Visit(const Moment & m, float size = 1, bool dark = true, bool still = false, float pixels = 1, Skin skin = Skin::standard)
         : Tour(m.page >= Page::practice, m.page >= Page::waiting || m.twist == Twist::failed), page(m.page),
-          stage([this](ui::Ui & u) { guide.view(u); }, { size * kPageSize.w, size * kPageSize.h }, ui::make_theme(dark, false), pixels) {
+          stage([this](ui::Ui & u) { guide.view(u); }, { size * kPageSize.w, size * kPageSize.h }, ui::make_theme(dark, skin), pixels) {
         flow.still = still;
         if (page == Page::models) {
             world.choices[1].path = "/m/cohere.gguf";
@@ -646,7 +646,7 @@ TEST("a group draws what the window shows, and ends as it began") {
             }
             for (const float at : { 0.f, 90.f }) p.fill({ at, at, 10, 10 }, ui::kWhite);
         },
-        { 100, 100 }, ui::make_theme(true, false), 1);
+        { 100, 100 }, ui::make_theme(true), 1);
     const std::vector<uint32_t> pixels = stage.pixels();
     for (const size_t at : { 5 * 100 + 5, 70 * 100 + 90, 95 * 100 + 5, 95 * 100 + 95 }) CHECK_EQ(pixels[at], 0xffffffffu);
 }
@@ -688,10 +688,29 @@ TEST("each page says what it is for") {
     waits.world.download->done = 700'000'000, waits.go(1);
     CHECK_EQ(waits.lacks("700 of 731 MB · less than a minute left"), "");
 
+    // From macOS 27.3 on, the user adds the app to a list with another name.
+    Visit adds({ Page::accessibility, Twist::asked });
+    adds.world.control = { "System & App Protection Override", true };
+    adds.stage.advance(1 / 60.);
+    CHECK_EQ(adds.lacks("System & App Protection Override|Click +, choose Cex, then Override System Protections|Open"), "");
+    if (const auto folder = environment("CEX_PICTURES"); !folder.empty()) CHECK(adds.stage.save_png(folder + "/onboarding-plus.png"));
+
     Visit ready({ Page::ready });
     ready.world.shortcut = { .shift = Side::any, .cmd = Side::any, .press = Press::double_tap };
     ready.stage.advance(1 / 60.);
     CHECK_EQ(ready.lacks("Double-tap|⌘ ⇧"), "");
+}
+
+TEST("the last page shows the icon that the menu bar has") {
+    Visit grail({ Page::ready }), hexagon({ Page::ready });
+    hexagon.world.grail = false;
+    for (Visit * const v : { &grail, &hexagon }) v->stage.advance(1 / 60.);
+    const ui::Rect text = grail.stage.find("Lives quietly in your menu bar")->rect, icon{ text.x - 40, text.y - 6, 30, 24 };
+    int            in = 0, out = 0;
+    const auto     a = grail.stage.pixels(), b = hexagon.stage.pixels();
+    for (size_t i = 0; i < a.size(); ++i)
+        if (a[i] != b[i]) ++(icon.contains(Point{ static_cast<float>(i % static_cast<size_t>(kPageSize.w)), static_cast<float>(i / static_cast<size_t>(kPageSize.w)) }) ? in : out);
+    CHECK(in > 50 && out == 0);
 }
 
 TEST("the practice from the first message to its score") {
@@ -791,6 +810,34 @@ TEST("a small window shows the whole page, smaller") {
     CHECK_EQ(differs, "");
 }
 
+TEST("the text of the guide is easy to read") {
+    const auto light    = [](Color c) { return .2126f * light_of(c.r) + .7152f * light_of(c.g) + .0722f * light_of(c.b) + .05f; };
+    const auto contrast = [&](Color a, Color b) { return std::max(light(a), light(b)) / std::min(light(a), light(b)); };
+    for (const Skin skin : { Skin::holy, Skin::standard, Skin::blood })
+        for (const bool dark : { true, false }) {
+            const Look & c = look(dark, skin);
+            for (const Color back : { c.page, c.base, c.raised }) CHECK(contrast(c.text, back) > 7 && contrast(c.muted, back) > 4.5f && contrast(c.faint, back) > 4.4f);
+            CHECK(contrast(c.on_accent, c.accent) > 4.5f && contrast(c.on_contrast, c.contrast) > 4.5f);
+        }
+}
+TEST("the guide is gold in the Holy theme") {
+    const std::string folder = environment("CEX_PICTURES");
+    for (const bool dark : { true, false })
+        for (int n = 0; const Moment & m : { Moment{ Page::setup, {}, 1.5f }, { Page::models }, { Page::demo, {}, 20 }, { Page::demo, {}, 26.6f }, { Page::microphone }, { Page::accessibility }, { Page::practice }, { Page::ready } }) {
+            Visit v(m, 1, dark, false, folder.empty() ? 1 : 2, Skin::holy);
+            (void) v.stage.pixels();
+            v.guide.painter.wait();
+            v.stage.send({});
+            if (!folder.empty()) CHECK(v.stage.save_png(std::format("{}/guide-{}-{}.png", folder, dark ? "dark" : "light", n++)));
+            if (m.page != Page::ready) continue;
+            // The loud button has the color of gold: much red, some green, and little blue.
+            const ui::Rect button = v.stage.find("Start using Cex")->rect;
+            const uint32_t pixel  = v.stage.pixels()[size_t(button.bottom() - 4) * size_t(kPageSize.w) * size_t(folder.empty() ? 1 : 0) + size_t(button.x + 6)];
+            const int      r = pixel & 255, g = pixel >> 8 & 255, b = pixel >> 16 & 255;
+            if (folder.empty()) CHECK(r > 180 && g > 120 && g < r - 30 && b < g - 60);
+        }
+}
+
 TEST("a card that flew away does not come back while its page leaves") {
     Visit      v({ Page::microphone });
     const auto light = [&] { return v.stage.pixels()[396 * 980 + 500] & 255; };  // On the card, above its text.
@@ -845,7 +892,7 @@ TEST("light adds to bright things on a dark page, too") {
                 lights.disc({ 50, 50 }, 40, hud::ink(ui::kWhite), dark ? 5e-4f : .02f);  // So weak that its alpha could make the page darker.
                 lights.start(p, painter).draw(p);
             },
-            { 100, 100 }, ui::make_theme(dark, false), 1);
+            { 100, 100 }, ui::make_theme(dark), 1);
         painter.wait();
         stage.send({});
         const auto level = [&](size_t x, size_t y) { return static_cast<int>(stage.pixels()[y * 100 + x] & 255); };
@@ -1047,7 +1094,7 @@ struct Desk {
     [[nodiscard]] Progress progress() const { return from_json<Progress>(read_file(dir / "onboarding.json").value_or("")).value_or(Progress{}); }
     // The view of the guide, for one test.
     [[nodiscard]] std::unique_ptr<ui::Stage> stage() {
-        return std::make_unique<ui::Stage>([this](ui::Ui & u) { guide->view(u); }, kPageSize, ui::make_theme(true, false), 1);
+        return std::make_unique<ui::Stage>([this](ui::Ui & u) { guide->view(u); }, kPageSize, ui::make_theme(true), 1);
     }
     bool ends(std::string_view last) { return run_until([&] { return events.ends_with(last); }); }
 };

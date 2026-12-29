@@ -32,9 +32,11 @@ void App::add_pages() {
     const auto granted = [this](Permission p) { return permissions_.granted(p); };
     const auto allow   = [this](Permission p) { permissions_.request(p); };
     const auto watch   = [this] { return permissions_.watch(); };
-    const auto inputs  = [this] {
-        const auto all = microphone_.devices();
-        return Inputs{ { all.begin(), all.end() }, all.empty() ? "" : default_input_device().value_or(InputDevice{}).uid };
+    const auto inputs  = [this] { return microphone_.inputs(); };
+
+    const auto uses_model = [this](const std::string & path) {
+        const auto has = [&](const Speech * s) { return s && (s->model().path == path || s->next().path == path); };
+        return has(&speech_) || has(keeper_.live(true));  // The second one writes the live words.
     };
 
     window_.add(Tab::general, [=, this] {
@@ -42,7 +44,10 @@ void App::add_pages() {
                                              GeneralActions{ .granted       = granted,
                                                              .allow         = allow,
                                                              .watch         = watch,
+                                                             .control       = ControlList::of_macos(),
+                                                             .hex           = [] { return running_app(std::array<std::string_view, 3>{ "anomaly.hex", "com.kitlangton.Hex", "com.kitlangton.hex2" }); },
                                                              .speech        = [this] { return keeper_.resting() ? Speech::State::ready : speech_.state(); },
+                                                             .uses_model    = uses_model,
                                                              .cleanup_ready = [this] { return cleanup_.ready(); },
                                                              .microphones   = inputs,
                                                              .listen        = [this](std::function<void(float)> f) { return watch_level([f = std::move(f)](const AudioBlock & b) { f(b.peak); }); },
@@ -118,7 +123,7 @@ Task<std::string> App::import_from_hex() {
     const HexData data = read_hex(hex_folders());
     co_await main_thread();
     if (keep.expired()) co_return "";
-    const auto done = import_hex(data, settings_, history_, router_.state());
+    const auto done = import_hex(data, settings_, history_, [this] { return captures_.store.root(); });
     co_return done ? done->note() : done.error().message;
 }
 
