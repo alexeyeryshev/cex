@@ -13,11 +13,7 @@ constexpr Type  kWords{ type::field.font, 17 };
 // How far a change is that happened `since` seconds ago.
 float moved(const Pen & p, float since) { return since < 0 ? 0 : p.still ? 1 : spring(since, .34f); }
 
-void draw_face(Pen & p, Rect r, const Person & person, const ui::Image & photo) {
-    if (person.name == "Jay" && photo) {
-        p.image(r, photo, r.w / 2);
-        return p.stroke(ui::Path().ellipse(r.inset(.25f)), p.c.line, .5f);
-    }
+void draw_face(Pen & p, Rect r, const Person & person) {
     const Hue   hue  = p.c.hue(person.tint);
     const float line = .6f * r.w;
     p.box(r, r.w / 2, hue.fill, p.c.line);
@@ -77,7 +73,7 @@ struct Placed {
     float                         bottom, height, come, off;
 };
 
-void draw_line(Pen & p, const Placed & at, Rect thread, const Script & script, float now, const ui::Image & photo) {
+void draw_line(Pen & p, const Placed & at, Rect thread, const Script & script, float now) {
     const Look &     c    = p.c;
     const ChatLine & l    = *at.line;
     const bool       mine = l.who == kYou, faced = !mine && !script.group.empty();
@@ -103,7 +99,7 @@ void draw_line(Pen & p, const Placed & at, Rect thread, const Script & script, f
     if (faced) {
         const Person & person = script.people[static_cast<size_t>(l.who)];
         if (l.first) p.say({ left + 12, box.y - kName }, person.name, type::small, c.faint);
-        if (l.last) draw_face(p, { thread.x, foot - kFace, kFace, kFace }, person, photo);
+        if (l.last) draw_face(p, { thread.x, foot - kFace, kFace, kFace }, person);
     }
     if (now >= l.read) {
         const auto comes = p.pose({ .alpha = spring(now - l.read, .2f) });
@@ -165,7 +161,7 @@ void draw_field(Pen & p, Rect r, const Draft & draft, std::string_view hint) {
     if (draft.caret) draw_caret(p, end, type::field.line);
 }
 
-void draw_chat(Pen & p, Point at, const Chat & chat, float now, const ui::Image & photo, const Fn<void(Rect, float alpha)> & surface) {
+void draw_chat(Pen & p, Point at, const Chat & chat, float now, const Fn<void(Rect, float alpha)> & surface) {
     const auto     group  = p.pose({ .dx = at.x, .dy = at.y });
     const Look &   c      = p.c;
     const Script & script = *chat.script;
@@ -173,7 +169,7 @@ void draw_chat(Pen & p, Point at, const Chat & chat, float now, const ui::Image 
         // The first three people, close together.
         constexpr float kSmall = 17;
         constexpr Point kPlaces[]{ { 0, 2 }, { 20, 6 }, { 9, 22 } };
-        for (size_t i = 0; i < 3; ++i) draw_face(p, { 14 + kPlaces[i].x * kSmall / 22, 14 + kPlaces[i].y * kSmall / 22, kSmall, kSmall }, script.people[i], photo);
+        for (size_t i = 0; i < 3; ++i) draw_face(p, { 14 + kPlaces[i].x * kSmall / 22, 14 + kPlaces[i].y * kSmall / 22, kSmall, kSmall }, script.people[i]);
     } else {
         draw_messages_icon(p, { 14, 15 });
     }
@@ -188,7 +184,7 @@ void draw_chat(Pen & p, Point at, const Chat & chat, float now, const ui::Image 
     {
         const auto cut = p.ui.canvas().clip(thread);
         for (const Placed & l : lines | std::views::reverse)
-            if (!flies(l)) draw_line(p, l, thread, script, now, photo);
+            if (!flies(l)) draw_line(p, l, thread, script, now);
         for (int i = 0; i < 7 && !lines.empty() && lines.back().bottom - lines.back().height < thread.y + kFade; ++i)
             surface({ thread.x, thread.y + 4 * static_cast<float>(i), thread.w, 4 }, 1 - smooth((static_cast<float>(i) + .5f) / 7));
     }
@@ -199,7 +195,7 @@ void draw_chat(Pen & p, Point at, const Chat & chat, float now, const ui::Image 
         draw_field(p, field, chat.draft, "iMessage");
     }
     for (const Placed & l : lines)
-        if (flies(l)) draw_line(p, l, thread, script, now, photo);
+        if (flies(l)) draw_line(p, l, thread, script, now);
 }
 
 Chat chat_at(const Scene & scene, float t) {

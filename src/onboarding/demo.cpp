@@ -146,7 +146,7 @@ void Guide::demo(Pen & p, const Show & s, const Pill & pill) {
             const std::vector<Glow> light = fireworks.on(c, p.sheet());
             const float             t     = voice ? now : now - play.typing;
             lit_sheet(p, card, kChatRadius, light);
-            draw_chat(p, { card.x, card.y }, voice ? answered(play, now, s.still) : chat_at(play.scene, t), t, photo, [&](Rect r, float alpha) { lit_fill(p, r, fade(p.sheet(), alpha), 0, light); });
+            draw_chat(p, { card.x, card.y }, voice ? answered(play, now, s.still) : chat_at(play.scene, t), t, [&](Rect r, float alpha) { lit_fill(p, r, fade(p.sheet(), alpha), 0, light); });
         }
         if (held >= 0 && sent < 0) draw_spoken(p, play, kick, now);
         draw_call(p, kPill, since - .36f);
@@ -174,7 +174,7 @@ void Guide::sketch(Pen & p, const Show & s) {
     }
     const auto group = p.pose({ .alpha = spring(s.now, .3f) });
     p.sheet(card, kChatRadius);
-    draw_chat(p, { card.x, card.y }, chat_at(scene, t), t, photo, [&](Rect r, float alpha) { p.fill(r, fade(p.sheet(), alpha)); });
+    draw_chat(p, { card.x, card.y }, chat_at(scene, t), t, [&](Rect r, float alpha) { p.fill(r, fade(p.sheet(), alpha)); });
 }
 
 }  // namespace cex::guide

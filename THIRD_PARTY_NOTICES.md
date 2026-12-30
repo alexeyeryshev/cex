@@ -7,8 +7,7 @@ downloads the engine.
 These files in `resources` come from Hex:
 
 - the sounds in `sounds`; the three files in the `classic` folder have another format than the original files: 48 kHz and one channel
-- the pictures of the app icon in `icons`, but not `icons/grail.png`, and the picture of a person in the first-run guide,
-  `icons/onboarding/jay.png`
+- the pictures of the app icon in `icons`, but not `icons/grail.png`
 
 `bench/poster/icon.cpp` made `icons/grail.png` and `AppIcon.icns`, and `src/ui/glyph.cpp` draws the grail in the menu bar. The
 hexagon of light in both follows the logo of Hex.

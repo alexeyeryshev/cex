@@ -2,7 +2,7 @@
 // same moment always gives the same picture.
 //
 //     p.sheet({ 20, 20, kChatWidth, chat_height() }, kChatRadius);
-//     draw_chat(p, { 20, 20 }, chat_at(scene, t), t, photo, [&](Rect r, float alpha) { p.fill(r, fade(p.sheet(), alpha)); });
+//     draw_chat(p, { 20, 20 }, chat_at(scene, t), t, [&](Rect r, float alpha) { p.fill(r, fade(p.sheet(), alpha)); });
 #pragma once
 #include "scene.hpp"
 
@@ -38,7 +38,7 @@ struct Chat {
 Chat chat_at(const Scene & scene, float t);
 
 // Draws the content of the card. Old lines fade out at the top of the thread: `surface` paints a part of the empty card over them.
-void draw_chat(Pen & p, Point at, const Chat & chat, float now, const ui::Image & photo, const Fn<void(Rect, float alpha)> & surface);
+void draw_chat(Pen & p, Point at, const Chat & chat, float now, const Fn<void(Rect, float alpha)> & surface);
 void draw_messages_icon(Pen & p, Point at);  // 32 points wide.
 // One line of text in a field that has the size `r`, and its caret.
 void draw_field(Pen & p, Rect r, const Draft & draft, std::string_view hint);

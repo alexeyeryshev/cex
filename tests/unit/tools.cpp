@@ -42,6 +42,7 @@ TEST("the help shows each command") {
     for (const char * line : { "\n  cex transcribe FILE", "\n  cex history [QUERY]", "\n  cex ctl [--socket PATH]", "\n  cex app [--open-settings]", "Hex 4 also work: --history --setting --import-hex" }) CHECK(help.contains(line));
     for (const std::string_view line : split(help, '\n')) CHECK(count_chars(line) <= 170);
     CHECK_EQ(cex({ "--help" }), help);
+    for (const auto command : { "history", "meetings", "mcp", "scripts" }) CHECK_EQ(cex({ command, "--help" }), help);
     CHECK_EQ(cex({ "vocab", "-h" }), help);
     CHECK_EQ(cex({ "--version" }), std::format("0 cex {}\n", kVersion));
     CHECK_EQ(cex({ "nonsense" }), "2 error: unknown argument 'nonsense' (try --help)\n");

@@ -5,6 +5,7 @@
 
 #include <Carbon/Carbon.h>
 #include <algorithm>
+#include <dlfcn.h>
 #include <numeric>
 
 namespace cex {
@@ -36,6 +37,29 @@ std::optional<KeyCode> letter_of(std::span<const uint8_t> uchr, KeyCode code, UI
     if (!c || (is_digit_key(code) && !is_digit(c))) return {};
     c = c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : c;
     return key_from_name({ &c, 1 });
+}
+
+// The option of macOS 27.3 that means all apps. An older SDK does not have these names, so `dlsym` finds them.
+struct AllApps {
+    CFStringRef key = named("kAXTrustedCheckOptionTargetBundleIdentifier"), value = named("kAXTrustedCheckTargetAllApplications");
+
+    static CFStringRef named(const char * symbol) {
+        const void * at = ::dlsym(RTLD_DEFAULT, symbol);
+        return at ? *static_cast<const CFStringRef *>(at) : nullptr;
+    }
+};
+const AllApps & all_apps() {
+    static const AllApps names;
+    return names;
+}
+
+// For `AXIsProcessTrustedWithOptions`. Without an option, macOS answers as before 27.3 and shows no question.
+Cf<CFDictionaryRef> trust_options(bool question) {
+    const void * const keys[]   = { all_apps().key, kAXTrustedCheckOptionPrompt };
+    const void * const values[] = { all_apps().value, kCFBooleanTrue };
+    const int          first = has_choice_of_apps() ? 0 : 1, last = question ? 2 : 1;
+    return Cf<CFDictionaryRef>(CFDictionaryCreate(nullptr, const_cast<const void **>(keys) + first, const_cast<const void **>(values) + first, last - first,
+                                                  &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
 }
 
 Cf<CGEventSourceRef> source() {
@@ -87,15 +111,14 @@ KeyCode KeyLayout::key_for(KeyCode letter) const {
     return at == command_.end() ? letter : KeyCode(at - command_.begin());
 }
 
+bool has_choice_of_apps() { return all_apps().key && all_apps().value; }
 bool can_press_keys() {
-    if (__builtin_available(macOS 27.3, *)) {
-        static const Cf<CFDictionaryRef> all_apps([] {
-            const void *key = kAXTrustedCheckOptionTargetBundleIdentifier, *value = kAXTrustedCheckTargetAllApplications;
-            return CFDictionaryCreate(nullptr, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        }());
-        return AXIsProcessTrustedWithOptions(all_apps.get());
-    }
-    return AXIsProcessTrusted();
+    static const Cf<CFDictionaryRef> quiet = trust_options(false);
+    return AXIsProcessTrustedWithOptions(quiet.get());
+}
+void ask_to_press_keys() {
+    if (has_choice_of_apps()) CGRequestPostEventAccess();  // Only this puts the app under "Recently Requested" in the menu of "+".
+    AXIsProcessTrustedWithOptions(trust_options(true).get());
 }
 
 bool press_key(KeyCode code, Mods held) {

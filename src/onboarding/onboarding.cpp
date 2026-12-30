@@ -73,7 +73,6 @@ void Onboarding::begin(guide::Page page, bool again) {
     o.links.push_back(models_.changed.connect([this] { refresh(); }));
     o.links.push_back(permissions_.changed.connect([this](Permission) { refresh(); }));
     o.guide.volume               = [this] { return level_; };
-    o.guide.photo                = ui::Image::load(resource_path("icons/onboarding/jay.png"));
     o.flow.world.starts_at_login = hooks_.starts_at_login();
     o.flow.progress              = saved();
     o.flow.still                 = ui::reduce_motion();

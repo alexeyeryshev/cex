@@ -35,7 +35,6 @@ class Guide : NoCopy {
     void view(ui::Ui & ui);
 
     Fn<float()> volume;   // The loudness of the microphone, for the practice.
-    ui::Image   photo;    // The face of Jay.
     Painter     painter;  // For the voice pill and for sparks.
 
   private:

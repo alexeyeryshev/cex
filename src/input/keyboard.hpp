@@ -29,6 +29,8 @@ class KeyLayout {
 // The accessibility permission, for all apps. From macOS 27.3 on, the user can also give it for some apps only. Then macOS
 // calls this app trusted, but the event tap gets no keys. The user can change it at any time, and the question is cheap.
 bool can_press_keys();
+void ask_to_press_keys();   // Shows the question of macOS.
+bool has_choice_of_apps();  // Does this macOS have the choice between all apps and some apps?
 
 // Our own events have this value in `kCGEventSourceUserData`, so our event tap does not see them as keys of the user.
 inline constexpr int64_t kOwnEvent = 0x436578;

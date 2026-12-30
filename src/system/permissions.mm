@@ -54,22 +54,12 @@ Access ask_macos(Permission p) {
 }
 
 ControlList ControlList::of_macos() {
-    if (__builtin_available(macOS 27.3, *)) return { "System & App Protection Override", true };
+    if (has_choice_of_apps()) return { "System & App Protection Override", true };
     if (__builtin_available(macOS 27.0, *)) return { "Device Control and Data Access" };
     return {};
 }
 
 namespace {
-// The question for the right to control all apps.
-void ask_for_control() {
-    NSMutableDictionary * const question = [@{ (__bridge NSString *) kAXTrustedCheckOptionPrompt : @YES } mutableCopy];
-    if (__builtin_available(macOS 27.3, *)) {
-        question[(__bridge NSString *) kAXTrustedCheckOptionTargetBundleIdentifier] = (__bridge NSString *) kAXTrustedCheckTargetAllApplications;
-        CGRequestPostEventAccess();  // Only this puts the app under "Recently Requested" in the menu of "+".
-    }
-    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) question);
-}
-
 // Makes a function for any thread that runs `f` on the main thread, if the object still lives.
 auto later(Alive::Weak alive, auto f) {
     return [alive, f] {
@@ -106,7 +96,7 @@ void Permissions::request(Permission p) {
                 if (const auto ask_user = tcc<void(CFStringRef, CFDictionaryRef, void (^)(BOOL))>("TCCAccessRequest")) return ask_user(kSystemAudio, nullptr, ^(BOOL) { done(); });
                 break;
             // These add the app to the list on the page, so the user only turns on a switch.
-            case Permission::accessibility: ask_for_control(); break;
+            case Permission::accessibility: ask_to_press_keys(); break;
             case Permission::input_monitoring: CGRequestListenEventAccess(); break;
             case Permission::screen_recording: CGRequestScreenCaptureAccess(); break;
         }

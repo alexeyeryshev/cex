@@ -16,7 +16,7 @@ struct Cli {
     void        error(std::string_view text, int code) { result.err += std::format("error: {}\n", text), result.code = code; }
     std::string arg(size_t i, std::string_view fallback = {}) const { return std::string(i < args.size() ? args[i] : fallback); }
 
-    std::vector<Session> sessions() { return wait_for(fetch_sessions(server)).value_or({}); }
+    std::vector<Session> sessions() { return wait_for(fetch_sessions(server)).value_or(std::vector<Session>{}); }
     bool                 deliver(Order order) {
         const Outcome out = wait_for(send(state, server, read, std::move(order), now_ms()));
         out.ok ? line(out.text) : error(out.text, 1);

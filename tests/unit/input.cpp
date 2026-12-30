@@ -685,6 +685,11 @@ TEST("the recorder gets all keys") {
     CHECK(got == "custom:tap:opt+shift+V" && !b.shortcuts.recorder().active());
     CHECK_EQ(b.play("300=lopt>start"), "300=lopt>start");
 }
+TEST("macOS 27.3 has the choice between all apps and some apps") {
+    bool is_new = false;
+    if (__builtin_available(macOS 27.3, *)) is_new = true;
+    CHECK(has_choice_of_apps() == is_new);  // `dlsym` finds the names, so the compiler cannot check them.
+}
 TEST("the overlay for pictures uses ⌥ itself") {
     Bench b;
     b.shortcuts.option_in_use = [] { return true; };

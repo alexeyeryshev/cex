@@ -1265,8 +1265,7 @@ TEST("the login item goes back if macOS refuses") {
     CHECK(run_until([&] { return stage->advance(.02), stage->find("Launches at login"); }) && d.at_login);
 }
 
-TEST("the files of the guide are here") {
-    CHECK(ui::Image::load(resource_path("icons/onboarding/jay.png")));
+TEST("the font of the guide is here") {
     const ui::Font system{ .size = 20 }, inter{ .size = 20, .inter = 500 };
     CHECK(ui::text_width("Setting up Cex", system) != ui::text_width("Setting up Cex", inter));
 }

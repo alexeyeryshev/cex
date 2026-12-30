@@ -14,7 +14,7 @@ constexpr int64_t kAgain = 3'600'000;  // The page shows only the day, so a call
 
 const std::vector<SeenCall> & SeenCalls::list() {
     if (calls_) return *calls_;
-    calls_ = from_json<std::vector<SeenCall>>(read_file(path_, 1 << 20).value_or("")).value_or({});
+    calls_ = from_json<std::vector<SeenCall>>(read_file(path_, 1 << 20).value_or("")).value_or(std::vector<SeenCall>{});
     std::ranges::stable_sort(*calls_, std::greater{}, &SeenCall::last_seen_ms);
     return *calls_;
 }
@@ -33,7 +33,7 @@ std::vector<CallRule> call_rules(const Settings & s, std::span<const SeenCall> s
     const auto            add = [&](const Call & call, int64_t seen_ms = 0) {
         if (!std::ranges::contains(out, call.key, &CallRule::key)) out.push_back({ call.key, call.label, policy_of(s, call), seen_ms, call.can_always_record() });
     };
-    for (const SeenCall & c : seen) add(call_of_app(c.key).value_or({ .key = c.key, .label = c.label, .browser = "a browser", .known = c.key != c.label }), c.last_seen_ms);
+    for (const SeenCall & c : seen) add(call_of_app(c.key).value_or(Call{ .key = c.key, .label = c.label, .browser = "a browser", .known = c.key != c.label }), c.last_seen_ms);
     for (const std::string_view usual : { kSlackKey, std::string_view("us.zoom.xos") }) add(*call_of_app(usual));
     for (const MeetingApp & a : s.meetings_providers)
         if (rule_of(s, kBrowserCalls) != &a) add({ .key = a.key, .label = a.label });
