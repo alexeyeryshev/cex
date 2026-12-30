@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Writes the results in bench/results into the documents, between two comments with the name of the table: the table `short`
-into the README, and the tables `results`, `rest`, `dictation`, and `accuracy` into docs/BENCHMARKS.md.
+into the README, and the tables `results`, `release`, `rest`, `dictation`, and `accuracy` into docs/BENCHMARKS.md.
 
 The numbers of the post are from https://x.com/kitlangton/status/2136945304448733466 (26 December 2026).
 Usage: table.py [--print] [FOLDER]     FOLDER has final.json and rest.json (bench.py), warm.json and warm-rest.json (warm.py),
-                                       idle.json, size.json, build.json, latency.json, and accuracy.json.
+                                       idle.json, size.json, build.json, latency.json, accuracy.json, and turns.json.
                                        The default is bench/results.
 """
 import json, os, re, sys
@@ -75,6 +75,13 @@ def results():
     return table(["", "Post: Rust", "Post: Blood", "Rust", "Blood", "Cex"],
                  [[name, rust or "–", blood or "–", *cells(write, find)] for name, rust, blood, write, find in ROWS])
 
+def release():
+    data   = load("turns.json")
+    signed = lambda x: f"{x:+.2f}".replace("-0.00", "0.00").replace("-", "−")
+    return table(["", f"Local build of {data['old']['version']}", f"Release {data['new']['version']}", "Difference", "Interval of 95 %"],
+                 [[name, ms(t["old_ms"]), ms(t["new_ms"]), signed(t["difference_ms"]) + " ms", f"{signed(t['low_ms'])} to {signed(t['high_ms'])} ms"]
+                  for name, t in data["tests"].items()])
+
 def rest():
     clips = "2.5s", "11.8s", "58.8s"
     return table(["After one second without work", "Rust", "Blood", "Cex"],
@@ -92,7 +99,7 @@ def accuracy():
     return table(["", "Files", "Word error rate", "Files with other words than the engine", "Files with another text"],
                  [[names[i], f"{r['files']:,}", f"{r['error_rate']:.3f} %", str(r["other_words"]), str(r["other_text"])] for i in names if (r := data.get(i))])
 
-DOCUMENTS = {"README.md": dict(short=short()), "docs/BENCHMARKS.md": dict(results=results(), rest=rest(), dictation=dictation(), accuracy=accuracy())}
+DOCUMENTS = {"README.md": dict(short=short()), "docs/BENCHMARKS.md": dict(results=results(), release=release(), rest=rest(), dictation=dictation(), accuracy=accuracy())}
 if "--print" in sys.argv: sys.exit(print("\n\n".join(part for parts in DOCUMENTS.values() for part in parts.values())))
 for document, parts in DOCUMENTS.items():
     path = os.path.join(here, "..", document)

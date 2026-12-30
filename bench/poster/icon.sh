@@ -10,4 +10,5 @@ cp $work/16.png $set/icon_16x16.png; cp $work/32.png $set/icon_16x16@2x.png
 cp $work/128.png $set/icon_128x128.png; cp $work/256.png $set/icon_128x128@2x.png
 iconutil -c icns -o resources/AppIcon.icns $set
 cp $work/grail.png resources/icons/grail.png
+python3 bench/poster/small_png.py resources/icons/grail.png
 ls -l resources/AppIcon.icns resources/icons/grail.png

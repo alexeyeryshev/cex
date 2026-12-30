@@ -6,11 +6,10 @@ This document has all measurements of Cex and of the two public versions of Hex,
 | --- | --- | --- |
 | Rust Hex | Hex 3.9.1 | Rust |
 | Blood Hex | Hex 4.0.0-beta.23 | Blood |
-| Cex | 0.4.1 for the sizes and the memory at rest, 0.3.0 for the times | C++26 |
+| Cex | 0.3.0 for the times, 0.4.1 for the memory at rest, and the release 0.4.3 for the sizes | C++26 |
 
-The computer is one Apple M5 Pro with 18 cores, 64 GB, and macOS 27.3. The speech code did not change between Cex 0.3.0 and 0.4.1:
-only the version number and the look are new. A test with both versions in turns on 29 December showed differences of 1 to 2 %,
-with other work on the Mac.
+The computer is one Apple M5 Pro with 18 cores, 64 GB, and macOS 27.3. The speech engine of Cex 0.4.3 is the same as in 0.3.0,
+byte for byte. [The release](#the-release) has a test with both in turns.
 
 ## All results
 
@@ -36,8 +35,8 @@ except where the row says "loaded model". The best number of our own measurement
 | Idle app, peak at the start (2) | 187.2 MB | 22.1 MB | 129 MB | 23.2 MB | **19.9 MB** |
 | Idle app, threads (2) | 28–29 | 9–10 | 28 | 10 | **6** |
 | App bundle | 125.4 MB | 23.4 MB | 123 MB | 25.9 MB | **16.5 MB** |
-| Executable files | 124.1 MB | 13.9 MB | 120 MB | 17.1 MB | **10.6 MB** |
-| DMG | 49.8 MB | 13.1 MB | 36.9 MB | 10.6 MB | **5.9 MB** |
+| Executable files | 124.1 MB | 13.9 MB | 120 MB | 17.1 MB | **10.7 MB** |
+| DMG | 49.8 MB | 13.1 MB | 37.0 MB | 10.6 MB | **5.9 MB** |
 | Update ZIP | 48.9 MB | 12.2 MB | 48.9 MB | 13.5 MB | **7.7 MB** |
 | Linked system libraries | 70 | 32 | 71 | **32** | 34 |
 | Release build (3) | 351 s | 54 s | – | – | 52 s |
@@ -61,8 +60,8 @@ The picture in the README has only the rows with a number of our own for all thr
   4.0.0-beta.12 and Cex 0.2. A test with the old and the new versions in turns showed no difference.
 - The memory at rest changes with the state of macOS. Two tests on 29 December gave 36.0 and 38.4 MB for Rust Hex, and 22.8 and
   27.9 MB for Blood Hex. So only numbers of the same test are comparable, and the table has one test for all three.
-- Both Hex apps have the signature of a certificate, and the Cex of these tests has a local signature. A test with both kinds of
-  Cex in turns showed the cost of a certificate: 0.1 ms for a search, and 0.5 ms for a transcription.
+- The times and the memory are from a local build of Cex, and those of Hex are from the releases. This makes no difference: see
+  [the release](#the-release).
 - The icon in the menu bar needs about 8 MB of the memory of Cex. These are data of macOS, which it loads for each app with such
   an icon.
 - The Dock can still show the old icon of an app after an update. So Cex gives its icon to the Dock itself until the next login.
@@ -81,9 +80,32 @@ The picture in the README has only the rows with a number of our own for all thr
 - The history has 10,000 entries from the generator in the Hex repository. Cex and Blood Hex return the same entries.
   Rust Hex does a fuzzy ranked search, which is more work.
 
+## The release
+
+The app in the disk image has a certificate and the hardened runtime of macOS, as both Hex apps. Its machine code is the same as
+in a local build. `bench/turns.py` ran this app and the Cex of the times above in turns, 60 rounds for each row, with other work
+on the Mac. So compare the two columns only with each other:
+
+<!-- release -->
+|  | Local build of 0.3.0 | Release 0.4.3 | Difference | Interval of 95 % |
+| --- | ---: | ---: | ---: | ---: |
+| Transcribe 2.5 s of audio | 55.3 ms | 55.4 ms | +0.59 ms | −2.19 to +2.27 ms |
+| Transcribe 11.8 s of audio | 76.7 ms | 77.0 ms | +0.47 ms | −0.75 to +1.33 ms |
+| Transcribe 58.8 s of audio | 183.4 ms | 183.8 ms | +0.62 ms | −1.38 to +3.27 ms |
+| History search with results | 2.3 ms | 2.3 ms | +0.03 ms | −0.02 to +0.07 ms |
+| History search without results | 2.8 ms | 2.8 ms | +0.06 ms | +0.02 to +0.10 ms |
+| Start of the command line | 2.1 ms | 2.1 ms | +0.03 ms | −0.02 to +0.10 ms |
+| Loaded model, 2.5 s of audio | 12.3 ms | 12.3 ms | +0.07 ms | −0.13 to +0.20 ms |
+| Loaded model, 11.8 s of audio | 30.4 ms | 30.1 ms | 0.00 ms | −0.36 to +0.58 ms |
+| Loaded model, 58.8 s of audio | 130.3 ms | 130.7 ms | +0.04 ms | −1.99 to +1.13 ms |
+<!-- /release -->
+
+The other values are also equal. In a test at the same time, the release needs 17.3 MB at rest, and a local build needs 17.4 MB. A
+script of the user with a loop of five million steps needs 148 ms in both.
+
 ## After a pause
 
-In the table above, the computer is awake: each program ran one time directly before the measurement. A person makes a pause, and
+In the tables above, the computer is awake: each program ran one time directly before the measurement. A person makes a pause, and
 then the processor and the GPU are slow at first. This test needs a Mac without other work, so its numbers are from 28 December:
 
 <!-- rest -->
@@ -101,19 +123,19 @@ then the processor and the GPU are slow at first. This test needs a Mac without 
 
 This is the time that the user feels. `bench/latency.mm` runs the complete dictation of the app with the speech model and the
 clean-up model. Only the ends are fake: the microphone plays a file in real time, and the paste goes to an app that does not
-exist. Each time is a median.
+exist. Each time is a median. The program has the code of Cex 0.4.3 and the signature of a release.
 
 <!-- dictation -->
 | Speech | The last word ends | The recording goes on for | Then the work needs | Release to ⌘V |
 | --- | ---: | ---: | ---: | ---: |
-| 2.4 s | 200 ms before the release | 50.3 ms | 0.7 ms | **51.0 ms** |
-| 2.4 s | 100 ms before the release | 50.2 ms | 0.7 ms | **50.9 ms** |
-| 2.4 s | at the release | 126.2 ms | 0.5 ms | **126.6 ms** |
-| 2.4 s | 100 ms after the release | 186.8 ms | 0.5 ms | **187.3 ms** |
-| 11.8 s | 200 ms before the release | 50.0 ms | 0.7 ms | **51.1 ms** |
-| 11.8 s | 100 ms before the release | 50.3 ms | 1.6 ms | **51.7 ms** |
-| 11.8 s | at the release | 124.8 ms | 0.5 ms | **125.4 ms** |
-| 58.8 s | 100 ms before the release | 50.1 ms | 1.1 ms | **51.4 ms** |
+| 2.4 s | 200 ms before the release | 50.5 ms | 0.8 ms | **51.2 ms** |
+| 2.4 s | 100 ms before the release | 50.5 ms | 0.7 ms | **51.3 ms** |
+| 2.4 s | at the release | 123.3 ms | 0.7 ms | **124.0 ms** |
+| 2.4 s | 100 ms after the release | 185.5 ms | 0.8 ms | **186.3 ms** |
+| 11.8 s | 200 ms before the release | 50.6 ms | 0.6 ms | **51.4 ms** |
+| 11.8 s | 100 ms before the release | 50.8 ms | 0.6 ms | **51.3 ms** |
+| 11.8 s | at the release | 124.3 ms | 0.5 ms | **124.8 ms** |
+| 58.8 s | 100 ms before the release | 50.3 ms | 0.7 ms | **51.6 ms** |
 <!-- /dictation -->
 
 People release the key before their last word ends, so the recording goes on for a moment, as in Hex 4. The work after it is
@@ -147,6 +169,7 @@ python3 bench/warm.py --rest 1 --out bench/results/warm-rest.json
 python3 bench/idle.py --out bench/results/idle.json
 python3 bench/size.py --out bench/results/size.json
 python3 bench/build.py --out bench/results/build.json
+python3 bench/turns.py --out bench/results/turns.json OLD.app NEW.app    # compares two builds of Cex
 make -j8 build/test/latency && build/test/latency > bench/results/latency.json
 python3 tests/compare_history.py           # compares the results of 300 searches with Blood Hex
 make -j8 build/test/batch                  # the test of the accuracy needs this program

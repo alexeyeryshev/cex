@@ -40,9 +40,9 @@ does not have yet. [docs/FEATURES.md](docs/FEATURES.md#compared-with-hex-391) ha
 |  | Rust | Blood | Cex | Cex vs Rust | Cex vs Blood |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | App bundle | 123 MB | 25.9 MB | **16.5 MB** | 7.5× | 1.6× |
-| Executable code | 120 MB | 17.1 MB | **10.6 MB** | 11.3× | 1.6× |
-| DMG | 36.9 MB | 10.6 MB | **5.9 MB** | 6.3× | 1.8× |
-| Update ZIP | 48.9 MB | 13.5 MB | **7.7 MB** | 6.3× | 1.8× |
+| Executable code | 120 MB | 17.1 MB | **10.7 MB** | 11.2× | 1.6× |
+| DMG | 37.0 MB | 10.6 MB | **5.9 MB** | 6.3× | 1.8× |
+| Update ZIP | 48.9 MB | 13.5 MB | **7.7 MB** | 6.4× | 1.8× |
 | Linked libraries | 71 | 32 | **34** | 2.1× | 0.9× |
 | Idle memory | 36.0 MB | 22.8 MB | **18.9 MB** | 1.9× | 1.2× |
 | Peak memory at start | 129 MB | 23.2 MB | **19.9 MB** | 6.5× | 1.2× |
@@ -107,8 +107,8 @@ the features of Hex 3.9.1 that Cex has and Hex 4 does not.
 
 ## Install
 
-You need an Apple silicon Mac with macOS 15 or later, and the Xcode command line tools. There is no download yet, so build the
-app:
+You need an Apple silicon Mac with macOS 15 or later, and the Xcode command line tools with Apple clang 21. `clang --version`
+shows the version, and nobody tried an older one. There is no download yet, so build the app:
 
 ```sh
 git clone https://github.com/alexeyeryshev/cex.git && cd cex
@@ -118,6 +118,8 @@ open /Applications/Cex.app         # the guide shows the first steps
 ```
 
 `make` downloads the pinned speech engine one time and checks its SHA-256.
+
+Hex and Cex start with the same shortcut, so both would record and paste. Quit Hex before you open Cex.
 
 The app needs two permissions: the microphone, and the right to press keys in other apps. macOS names the second one
 "Accessibility", and since macOS 27.3 "System & App Protection Override": click "+", then "Recently Requested", then Cex, and
@@ -163,8 +165,10 @@ The import does not change Hex, and Cex can use the models that Hex downloaded. 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the modules and the rules.
 
 - **C++26 with the tools of Apple:** coroutines for all work that waits, `std::expected` for errors, ranges, `std::format`,
-  concepts, and designated initializers. Smart pointers and handles own all memory: each `new` goes directly into one of them,
-  or into the callback of a C function. Objective-C++ is only in the files that talk to a macOS framework.
+  concepts, and designated initializers. They came with C++20 and C++23. From C++26 itself, Cex uses only the placeholder `_` and
+  `= delete("reason")`. Apple clang 21 does not have reflection, contracts, or senders.
+- **Memory:** smart pointers and handles own all of it. Each `new` goes directly into one of them, or into the callback of a C
+  function. Objective-C++ is only in the files that talk to a macOS framework.
 - **One dependency:** the speech engine, [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp). Cex has its own user
   interface toolkit, JSON, HTTP server, TypeScript stripper, and update code, and it uses the frameworks of macOS for the rest.
 

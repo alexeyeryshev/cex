@@ -2,7 +2,7 @@
  "rust": {
   "bundle_mb": 123.045882,
   "code_mb": 120.011328,
-  "dmg_mb": 36.947605,
+  "dmg_mb": 36.957294,
   "zip_mb": 48.929786,
   "system_libraries": 71,
   "libraries": [
@@ -82,7 +82,7 @@
  "blood": {
   "bundle_mb": 25.914445,
   "code_mb": 17.131344,
-  "dmg_mb": 10.573226,
+  "dmg_mb": 10.57351,
   "zip_mb": 13.534397,
   "system_libraries": 32,
   "libraries": [
@@ -121,10 +121,10 @@
   ]
  },
  "cex": {
-  "bundle_mb": 16.457357,
-  "code_mb": 10.6324,
-  "dmg_mb": 5.91104,
-  "zip_mb": 7.708978,
+  "bundle_mb": 16.452535,
+  "code_mb": 10.689168,
+  "dmg_mb": 5.893604,
+  "zip_mb": 7.679374,
   "system_libraries": 34,
   "libraries": [
    "/System/Library/Frameworks/AVFAudio.framework/Versions/A/AVFAudio",

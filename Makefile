@@ -6,6 +6,7 @@
 #   make test-text       The tests of one module: tests/unit/text.cpp. ONLY="part of a name" runs some of them.
 #   make test-app        The tests of the complete app: tests/app.py.
 #   make check-text      Compiles one module and the modules that it uses.
+#   make dmg SIGN="..."   The disk image of a release: scripts/make-dmg.sh.
 #   V=1 prints the commands.
 CXX     := xcrun clang++
 ENGINE  := third_party/transcribe
@@ -77,18 +78,23 @@ $(OUT)/signer: FORCE
 	@mkdir -p $(@D)
 	@echo "$(SIGN)" | cmp -s - $@ || echo "$(SIGN)" > $@
 FORCE:
+# A release needs a "Developer ID" certificate, the hardened runtime, and the time of a server. The hardened runtime loads a
+# library only if it has the same Apple team as the app, and other certificates can be without a team.
+RELEASE = $(if $(findstring Developer ID,$(SIGN)),--options runtime --timestamp)
 # `codesign` writes a line for each signature that it replaces. So its words are only of interest after an error.
-sign = words=$$(codesign --force --sign "$(SIGN)" $1 2>&1) || { echo "$$words" >&2; exit 1; }
+sign = words=$$(codesign --force --sign "$(SIGN)" $(RELEASE) $1 2>&1) || { echo "$$words" >&2; exit 1; }
 
 RESOURCES := $(shell find resources -type f -not -name Info.plist -not -name '.*' 2>/dev/null)
-$(APP)/_CodeSignature/CodeResources: $(APP)/MacOS/cex $(APP)/MacOS/cex-tools $(APP)/MacOS/cex-app $(APP)/Frameworks/libcexengine.dylib resources/Info.plist $(RESOURCES) LICENSE THIRD_PARTY_NOTICES.md $(OUT)/signer
+$(APP)/_CodeSignature/CodeResources: $(APP)/MacOS/cex $(APP)/MacOS/cex-tools $(APP)/MacOS/cex-app $(APP)/Frameworks/libcexengine.dylib resources/Info.plist $(RESOURCES) LICENSE THIRD_PARTY_NOTICES.md scripts/cex.entitlements $(OUT)/signer
 	@mkdir -p $(APP)/Resources
 	@cp resources/Info.plist $(APP)/Info.plist
 	@rsync -a --delete --exclude Info.plist --exclude '.*' resources/ $(APP)/Resources/
 	@cp $(ENGINE)/metallib/*.metallib LICENSE THIRD_PARTY_NOTICES.md $(APP)/Resources/
 	@$(call sign,$(APP)/Frameworks/libcexengine.dylib $(APP)/MacOS/cex $(APP)/MacOS/cex-tools)
-	@$(call sign,$(OUT)/Cex.app)
+	@$(call sign,$(if $(RELEASE),--entitlements scripts/cex.entitlements) $(OUT)/Cex.app)
 	@echo "$(OUT)/Cex.app"
+dmg: app
+	@scripts/make-dmg.sh $(OUT) "$(SIGN)" "$(NOTARY)"
 
 # Unit tests. `tests/unit/NAME.cpp` or `NAME.mm` tests the module NAME. SAN=thread selects another sanitizer.
 SAN       ?= address,undefined
@@ -124,6 +130,6 @@ $(OUT)/test/latency: bench/latency.mm tests/paste_fakes.h $(call archives,latenc
 clean:
 	rm -rf build
 
-.PHONY: app clean test test-app FORCE $(addprefix test-,$(TESTS))
+.PHONY: app clean dmg test test-app FORCE $(addprefix test-,$(TESTS))
 .SECONDARY:
 -include $(shell find $(OBJ) $(TEST) -name '*.d' 2>/dev/null)

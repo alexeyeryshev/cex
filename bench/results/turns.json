@@ -1,0 +1,76 @@
+{
+ "old": {
+  "version": "0.3.0",
+  "signature": "adhoc"
+ },
+ "new": {
+  "version": "0.4.3",
+  "signature": "runtime"
+ },
+ "rounds": 60,
+ "tests": {
+  "Transcribe 2.5 s of audio": {
+   "old_ms": 55.339146,
+   "new_ms": 55.425292,
+   "difference_ms": 0.5896875000000001,
+   "low_ms": -2.1880834999999976,
+   "high_ms": 2.271311499999996
+  },
+  "Transcribe 11.8 s of audio": {
+   "old_ms": 76.684958,
+   "new_ms": 77.0163335,
+   "difference_ms": 0.46731250000000557,
+   "low_ms": -0.7454579999999993,
+   "high_ms": 1.3339579999999955
+  },
+  "Transcribe 58.8 s of audio": {
+   "old_ms": 183.3778125,
+   "new_ms": 183.843375,
+   "difference_ms": 0.6227290000000067,
+   "low_ms": -1.384332999999998,
+   "high_ms": 3.272125000000017
+  },
+  "History search with results": {
+   "old_ms": 2.3214164999999998,
+   "new_ms": 2.3327505,
+   "difference_ms": 0.03291699999999986,
+   "low_ms": -0.01520800000000011,
+   "high_ms": 0.07158350000000002
+  },
+  "History search without results": {
+   "old_ms": 2.7760835,
+   "new_ms": 2.806021,
+   "difference_ms": 0.062145499999999965,
+   "low_ms": 0.021186499999999997,
+   "high_ms": 0.09858400000000023
+  },
+  "Start of the command line": {
+   "old_ms": 2.0710420000000003,
+   "new_ms": 2.108958,
+   "difference_ms": 0.03152050000000006,
+   "low_ms": -0.018917000000000184,
+   "high_ms": 0.09712450000000028
+  },
+  "Loaded model, 2.5 s of audio": {
+   "old_ms": 12.326395999999999,
+   "new_ms": 12.319396000000001,
+   "difference_ms": 0.07112500000000033,
+   "low_ms": -0.13089550000000028,
+   "high_ms": 0.20329200000000114
+  },
+  "Loaded model, 11.8 s of audio": {
+   "old_ms": 30.423000000000002,
+   "new_ms": 30.129416499999998,
+   "difference_ms": -0.00020849999999938973,
+   "low_ms": -0.35645850000000046,
+   "high_ms": 0.5796250000000001
+  },
+  "Loaded model, 58.8 s of audio": {
+   "old_ms": 130.2823125,
+   "new_ms": 130.656271,
+   "difference_ms": 0.042207499999989295,
+   "low_ms": -1.9854580000000084,
+   "high_ms": 1.125312000000001
+  }
+ }
+}
