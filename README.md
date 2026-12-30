@@ -107,23 +107,29 @@ the features of Hex 3.9.1 that Cex has and Hex 4 does not.
 
 ## Install
 
-You need an Apple silicon Mac with macOS 15 or later, and the Xcode command line tools with Apple clang 21. `clang --version`
-shows the version, and nobody tried an older one. There is no download yet, so build the app:
+You need an Apple silicon Mac with macOS 15 or later.
+
+1. Download the DMG from the [latest release](https://github.com/alexeyeryshev/cex/releases/latest), and open it.
+2. Move Cex to Applications.
+3. Quit Hex if it runs. Both apps start with the same shortcut, so both would record and paste.
+4. Open Cex. The guide shows the first steps.
+
+The app needs two permissions: the microphone, and the right to press keys in other apps. macOS names the second one
+"Accessibility", and since macOS 27.3 "System & App Protection Override": click "+", then "Recently Requested", then Cex, and
+choose "Override System Protections". Captures, meetings, and the calendar ask for their permissions at the first use.
+
+### Build it yourself
+
+You need the Xcode command line tools with Apple clang 21. `clang --version` shows the version, and nobody tried an older one.
 
 ```sh
 git clone https://github.com/alexeyeryshev/cex.git && cd cex
 make -j8                           # makes build/Cex.app
 cp -R build/Cex.app /Applications/
-open /Applications/Cex.app         # the guide shows the first steps
+open /Applications/Cex.app
 ```
 
 `make` downloads the pinned speech engine one time and checks its SHA-256.
-
-Hex and Cex start with the same shortcut, so both would record and paste. Quit Hex before you open Cex.
-
-The app needs two permissions: the microphone, and the right to press keys in other apps. macOS names the second one
-"Accessibility", and since macOS 27.3 "System & App Protection Override": click "+", then "Recently Requested", then Cex, and
-choose "Override System Protections". Captures, meetings, and the calendar ask for their permissions at the first use.
 
 The local signature changes with each build. So delete the old entry of Cex with "–" after a build, and give the permission
 again. With `make -j8 SIGN="NAME OF YOUR CERTIFICATE"`, each build has the same identity, so macOS can keep the permission.
